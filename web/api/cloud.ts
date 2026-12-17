@@ -1,10 +1,11 @@
 import { gitHubUserFetcher } from '../server/github.js'
 import { handle, type Deps } from '../server/routes.js'
+import { cleanSetting } from '../server/env.js'
 import { BlobStore } from '../server/store.js'
 
 function need(name: string, minLength = 1): string {
-  const v = process.env[name]
-  if (!v || v.length < minLength) throw new Error(`Missing ${name}: set it with \`vercel env add ${name}\` (see web/README.md, Cloud).`)
+  const v = cleanSetting(process.env[name])
+  if (v.length < minLength) throw new Error(`Missing ${name}: set it with \`vercel env add ${name}\` (see web/README.md, Cloud).`)
   return v
 }
 
@@ -16,7 +17,7 @@ function getDeps(): Deps {
     deps = {
       store: new BlobStore(need('BLOB_READ_WRITE_TOKEN')),
       secret: need('SESSION_SECRET', 32),
-      site: (process.env.SITE_ORIGIN ?? 'https://plugin-grade.vercel.app').replace(/\/$/, ''),
+      site: (cleanSetting(process.env.SITE_ORIGIN) || 'https://plugin-grade.vercel.app').replace(/\/$/, ''),
       github: { clientId, clientSecret },
       fetchGitHubUser: gitHubUserFetcher(clientId, clientSecret),
       now: () => Date.now(),
