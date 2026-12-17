@@ -69,9 +69,10 @@ BRANCH = re.compile(r"plugin-grade/fix-[a-z]+-[0-9]{8}-[0-9]{6}")
 FIX_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-z]+-[0-9a-f]{4}")
 STATES = (*RUNNING, "ready", "no_change", "rejected", "error", "stopped", "applied", "discarded")
 # manifest fields a fix may change: wording only (an allow list: paths, URLs, names and code stay as shipped)
-WORDING = {("description",), ("keywords",), ("interface", "displayName"), ("interface", "shortDescription"),
-           ("interface", "longDescription"), ("interface", "category"), ("interface", "defaultPrompt"),
-           ("interface", "capabilities")}
+_IFACE = ("displayName", "shortDescription", "longDescription", "category", "defaultPrompt", "capabilities")
+# regression (review 4): listing edits under extensions["com.openai"].interface (where lint also reads) were reverted
+WORDING = {("description",), ("keywords",), *(("interface", k) for k in _IFACE),
+           *(("extensions", "com.openai", "interface", k) for k in _IFACE)}
 PATHLIKE = re.compile(r"^(?:\.{1,2}/|/|~/|[A-Za-z]:[\\/])")
 # what a fix must never add: credentials the fixer could read off the disk
 SECRETS = (("an AWS access key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
@@ -436,19 +437,26 @@ class FixJob:
         except OSError:
             pass
 
-    def start(self) -> None:
+    def _lock(self) -> int:
         self.dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.dir / "run.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+
+    def start(self) -> None:
+        # regression (review 4): the lock was taken only in the thread; until then another process saw the new
+        # fix as interrupted and could discard it
+        self._held_lock = self._lock()
         self.save()
         self.thread.start()
 
     def _main(self) -> None:
         # regression (review 3): a pid reused after a crash made a fix look busy forever; a lock dies with its process
-        self.dir.mkdir(parents=True, exist_ok=True)
-        lock = os.open(self.dir / "run.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock = getattr(self, "_held_lock", None) or self._lock()
         try:
             self._run()
         finally:
+            self._held_lock = None
             os.close(lock)
 
     def _run(self) -> None:
@@ -636,6 +644,24 @@ class FixJob:
                 self.notes.append(f"reverted {path}: {why}")
             else:
                 keep.append({"path": path, "kind": kind})
+        # regression (review 4): on a case-insensitive disk `notes.md` is the shipped link `NOTES.md`; writing it
+        # followed the link out of the work folder. A new spelling of a shipped name is kept only when that name is
+        # a file the fix removes (a rename by case).
+        removed = {c["path"] for c in keep if c["kind"] == "removed" and base[c["path"]][0] == "file"}
+        spelled: dict[str, set[str]] = {}
+        for q in base:
+            parts = Path(q).parts
+            for i in range(1, len(parts) + 1):
+                spelled.setdefault(_fold("/".join(parts[:i])), set()).add("/".join(parts[:i]))
+        for c in [c for c in keep if c["kind"] != "removed"]:
+            parts = Path(c["path"]).parts
+            for i in range(1, len(parts) + 1):
+                pre = "/".join(parts[:i])
+                other = spelled.get(_fold(pre), set()) - {pre} - removed
+                if other:
+                    keep.remove(c)
+                    self.notes.append(f"reverted {c['path']}: the plugin already has {sorted(other)[0]} (same name, other case)")
+                    break
         self.kept = {c["path"]: data[c["path"]] for c in keep if c["kind"] != "removed"}
         shutil.rmtree(self.plugin_tree, ignore_errors=True)
         shutil.copytree(self.base_tree, self.plugin_tree, symlinks=True)
@@ -644,8 +670,9 @@ class FixJob:
             if c["kind"] == "removed":
                 dst.unlink(missing_ok=True)
             else:
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes(self.kept[c["path"]])
+                if c["kind"] == "modified":
+                    dst.unlink()  # a regular file in base (links are never kept): replaced, not written through
+                _write_new(self.plugin_tree, c["path"], self.kept[c["path"]])
         shutil.rmtree(self.edit_tree, ignore_errors=True)
         for line in self.notes:
             self.add_log("note: " + line)
@@ -663,7 +690,9 @@ class FixJob:
             old = "\n".join(_lines(self.base_tree / path))
             found += [f"{what} to {path}" for what in find_leaks(body.decode(errors="replace"), old, local)]
         # regression (review 3): the fixer's report went into the commit and PR unchecked
-        found += [f"{what} to the fix's title or summary" for what in find_leaks(json.dumps(self.result), "", local)]
+        # regression (review 4): scanning the JSON text missed quoted values (\") and non-ASCII paths (\uXXXX)
+        report = "\n".join(str(v) for _, v in _leaves(self.result) if v is not None)
+        found += [f"{what} to the fix's title or summary" for what in find_leaks(report, "", local)]
         return found
 
     def _manifest_rel(self) -> str | None:

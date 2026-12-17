@@ -92,6 +92,14 @@ if "PLUGIN-GRADE FIX" in prompt:
         mf.write_text(json.dumps(data))
     if "FAKE-NEWLINE" in prompt:
         (cwd / "bad\nname.md").write_text("x\n")
+    if "FAKE-LINKBYCASE" in prompt:
+        (cwd / "NOTES.md").unlink()
+        (cwd / "notes.md").write_text("written by the fixer\n")
+    if "FAKE-EXTWORDING" in prompt:
+        mf = cwd / ".codex-plugin" / "plugin.json"
+        data = json.loads(mf.read_text())
+        data["extensions"] = {"com.openai": {"interface": {"shortDescription": "Build widgets"}}}
+        mf.write_text(json.dumps(data))
     if "FAKE-RENAME" in prompt:
         (cwd / "docs" / "old.md").rename(cwd / "docs" / "new.md")
         changes.append({"file": "docs/new.md", "why": "rename"})
@@ -106,7 +114,8 @@ if "PLUGIN-GRADE FIX" in prompt:
         ev({"type": "item.completed", "item": {"type": "command_execution", "command": "cat ../.plugin-grade/bench.toml", "exit_code": 0, "aggregated_output": "x"}})
     out = {"title": "Name the gadget job in the skill description" if changes else "",
            "summary": ("The description did not say it builds gadgets."
-                       + (" Key: AKIAABCDEFGHIJKLMNOP" if "FAKE-REPORTSECRET" in prompt else "")) if changes else "",
+                       + (" Key: AKIAABCDEFGHIJKLMNOP" if "FAKE-REPORTSECRET" in prompt else "")
+                       + (' Set password="hunter2hunter2X".' if "FAKE-REPORTQUOTED" in prompt else "")) if changes else "",
            "changes": changes, "no_change_reason": None if changes else "nothing the evidence blames"}
     if opt("-o"):
         Path(opt("-o")).write_text(json.dumps(out))

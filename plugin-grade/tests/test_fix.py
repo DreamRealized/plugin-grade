@@ -283,6 +283,45 @@ class DiscoveryFix(FixBase):
         self.assertNotIn("AKIA", s["error"])
         self.assertEqual(git(self.repo, "branch", "--list", "plugin-grade/*"), "")
 
+    # regression (review 4): JSON escaping hid quoted secrets in the fixer's report from the check
+    def test_a_quoted_secret_in_the_fixers_report_is_refused(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-REPORTQUOTED")
+        self.assertEqual(s["state"], "rejected", s.get("error"))
+        self.assertNotIn("hunter2", s["error"])
+
+    # regression (review 4): a link NOTES.md in the plugin and a new file notes.md from the fixer: on a
+    # case-insensitive disk, writing the checked copy followed the link out of the work folder
+    def test_a_link_spelled_by_case_is_never_written_through(self):
+        victim = self.dir / "victim.txt"
+        victim.write_text("keep\n")
+        os.symlink(victim, self.plugin / "NOTES.md")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "link")
+        self.scan()
+        s = self.fix("discovery", note="FAKE-LINKBYCASE")
+        self.assertEqual(victim.read_text(), "keep\n")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.assertNotIn("plugins/widgets/notes.md", [f["file"] for f in s["files"]])
+
+    # regression (review 4): listing edits under extensions["com.openai"].interface were all reverted
+    def test_wording_under_the_openai_extension_may_change(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-EXTWORDING")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.assertIn("plugins/widgets/.codex-plugin/plugin.json", [f["file"] for f in s["files"]])
+
+    # regression (review 4): the run lock was taken only once the thread started, so another process could see
+    # a starting fix as interrupted and discard it
+    def test_a_starting_fix_already_holds_its_lock(self):
+        self.scan()
+        st = self.call("start_fix", path=str(self.plugin), area="discovery", confirm=True)
+        self.assertTrue(fix_mod._held(fix_mod.state_dir() / "fixes" / st["fix_id"]))
+        for _ in range(1200):
+            if self.call("fix_status", fix_id=st["fix_id"])["state"] not in fix_mod.RUNNING:
+                break
+            time.sleep(0.05)
+
     # regression (review 3): a child that left the session's process group (setsid) kept running after the fixer
     # ended; what it writes later never reaches the commit
     def test_a_process_that_escapes_the_session_cannot_change_the_fix(self):
