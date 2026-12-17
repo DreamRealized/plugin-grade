@@ -49,4 +49,4 @@ the cloud (only its scores), and anonymous usage data, which you can turn off.
   security policy blocks any other address. It sets no tracking cookies. Vercel, which serves the page and
   stores the reports and events, keeps its usual request logs.
 
-Questions or deletion requests: open an issue at https://github.com/adamma1024/plugin-grade/issues.
+Questions or deletion requests: open an issue at https://github.com/DreamRealized/plugin-grade/issues.

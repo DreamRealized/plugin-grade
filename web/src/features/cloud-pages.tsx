@@ -188,7 +188,7 @@ export function SharedPage({ token }: { token: string }) {
     if (data) document.title = `${data.report.meta.target}: ${data.report.grade.overall ?? '–'}/100 · Plugin Grade`
   }, [data])
   return (
-    <Frame right={<Button variant="outline" size="sm" asChild><a href="https://github.com/adamma1024/plugin-grade"><ExternalLinkIcon /> Grade your plugin</a></Button>}>
+    <Frame right={<Button variant="outline" size="sm" asChild><a href="https://github.com/DreamRealized/plugin-grade"><ExternalLinkIcon /> Grade your plugin</a></Button>}>
       {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
       {!data && !error && <Skeleton className="h-96" />}
       {data && (

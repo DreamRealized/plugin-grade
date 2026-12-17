@@ -19,7 +19,7 @@ Everything is driven by plain words through five skills. Files are written for y
 Python 3.11+ and the Codex CLI (on PATH, or the copy inside ChatGPT.app, which is found automatically).
 
 ```bash
-codex plugin marketplace add adamma1024/plugin-grade
+codex plugin marketplace add DreamRealized/plugin-grade
 ```
 
 ```bash
