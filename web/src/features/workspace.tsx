@@ -150,7 +150,7 @@ export function PluginWorkspace({ path, onDirtyChange }: { path: string; onDirty
         <Skeleton className="h-96" />
       ) : (
         <Tabs value={tab} onValueChange={setTab}>
-          <TabsList className="max-w-full justify-start overflow-x-auto">
+          <TabsList data-tour="tabs" className="max-w-full justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="discovery">Discovery</TabsTrigger>
             <TabsTrigger value="recommend">Recommendations</TabsTrigger>

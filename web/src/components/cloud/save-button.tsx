@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { CloudUploadIcon, HistoryIcon, Link2Icon, Loader2Icon } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
-import { HOSTED, cloud, cloudHere, pendingSave, useCloudUser } from '@/lib/cloud'
+import { CloudError, HOSTED, cloud, cloudHere, pendingSave, useCloudUser } from '@/lib/cloud'
 import type { Report } from '@/lib/types'
+import { errorCode, flush, track } from '@/lib/track'
 
 const dark = 'border-white/20 bg-white/5 text-white hover:bg-white/10 hover:text-white'
 
@@ -32,6 +33,7 @@ export function SaveToCloud({ report }: { report: Report | null }) {
     try {
       const r = await cloud.upload(pub)
       setSaved({ run, id: r.id })
+      track('save_succeeded', { overall: pub.grade?.overall ?? undefined })
       toast.success('Saved to the cloud', {
         description: 'Scores only. Your questions, test cases, transcripts and advice stayed on this computer.',
         action: { label: 'History', onClick: () => window.location.assign('/history') },
@@ -39,6 +41,7 @@ export function SaveToCloud({ report }: { report: Report | null }) {
       return r.id
     } catch (e) {
       console.error('cloud: save failed', e)
+      track('save_error', { status: e instanceof CloudError ? e.status : 0, code: errorCode(e) })
       toast.error('Could not save to the cloud', { description: e instanceof Error ? e.message : String(e) })
       return null
     } finally {
@@ -58,9 +61,9 @@ export function SaveToCloud({ report }: { report: Report | null }) {
   if (!pub || !run) return null
   if (!cloudHere)
     return (
-      <Button size="lg" variant="outline" className={dark} onClick={() => toast.message('Cloud saving is on the hosted page', {
+      <Button size="lg" variant="outline" className={dark} onClick={() => { track('save_clicked', { hosted: false }); toast.message('Cloud saving is on the hosted page', {
         description: `Run pgrade serve with --origin ${HOSTED} and open ${HOSTED}. Only scores are uploaded.`,
-      })}>
+      }) }}>
         <CloudUploadIcon /> Save to cloud
       </Button>
     )
@@ -69,6 +72,8 @@ export function SaveToCloud({ report }: { report: Report | null }) {
     return (
       <Button size="lg" variant="outline" className={dark} onClick={() => {
         pendingSave.set(run)
+        track('sign_in_clicked', { from: 'save' })
+        flush()
         window.location.assign(cloud.signInUrl())
       }}>
         <CloudUploadIcon /> Sign in to save
@@ -76,7 +81,10 @@ export function SaveToCloud({ report }: { report: Report | null }) {
     )
   if (!id)
     return (
-      <Button size="lg" variant="outline" className={dark} disabled={!!busy} onClick={() => void save()}>
+      <Button size="lg" variant="outline" className={dark} disabled={!!busy} onClick={() => {
+        track('save_clicked')
+        void save()
+      }}>
         {busy === 'save' ? <Loader2Icon className="animate-spin" /> : <CloudUploadIcon />} {busy === 'save' ? 'Saving…' : 'Save to cloud'}
       </Button>
     )
@@ -86,8 +94,10 @@ export function SaveToCloud({ report }: { report: Report | null }) {
         setBusy('share')
         try {
           await copy((await cloud.share(id)).url)
+          track('share_created', { from: 'scan' })
         } catch (e) {
           console.error('cloud: share failed', e)
+          track('share_error', { code: errorCode(e) })
           toast.error('Could not make a share link', { description: e instanceof Error ? e.message : String(e) })
         } finally {
           setBusy(null)

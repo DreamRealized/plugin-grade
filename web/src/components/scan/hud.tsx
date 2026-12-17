@@ -46,7 +46,7 @@ function Corner({ className }: { className: string }) {
 }
 
 /** The scanner's frame: corner brackets, scanlines, drifting hex, and a header with the scan's state. */
-export function HudFrame({ state, title, meta, children }: { state: HudState; title: string; meta?: ReactNode; children: ReactNode }) {
+export function HudFrame({ state, title, meta, extra, children }: { state: HudState; title: string; meta?: ReactNode; extra?: ReactNode; children: ReactNode }) {
   return (
     <section className="pg-scanner relative overflow-hidden rounded-2xl text-white shadow-xl ring-1 ring-white/10">
       <div className="pg-grid pointer-events-none absolute inset-0" />
@@ -62,6 +62,7 @@ export function HudFrame({ state, title, meta, children }: { state: HudState; ti
         </span>
         <span className="flex shrink-0 items-center gap-3">
           {meta && <span className="hidden text-white/35 normal-case sm:inline">{meta}</span>}
+          {extra}
           <span className="flex items-center gap-2">
             <span className={cn('size-2 rounded-full', STATE_DOT[state])} />
             {STATE_LABEL[state]}

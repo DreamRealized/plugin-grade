@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangleIcon, CheckIcon, CompassIcon, FileTextIcon, GavelIcon, Loader2Icon, MegaphoneIcon, RadarIcon, SquareIcon, TrophyIcon } from 'lucide-react'
+import { AlertTriangleIcon, CheckIcon, CircleHelpIcon, CompassIcon, FileTextIcon, GavelIcon, Loader2Icon, MegaphoneIcon, RadarIcon, SquareIcon, TrophyIcon, WandSparklesIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { AREA_LABEL, BAND, METRIC_LABEL, bandOf } from '@/lib/grade'
 import { useGrade } from '@/lib/grade-context'
@@ -7,6 +7,9 @@ import { cn } from '@/lib/utils'
 import type { Grade, GradeArea, PluginInfo, Report, RunStatus } from '@/lib/types'
 import { Gauge } from './gauge'
 import { HudFrame, ScanLog, Telemetry, type HudState } from './hud'
+import { track } from '@/lib/track'
+import { FixSheet, type FixTarget } from '@/components/fix/fix-sheet'
+import { startTour, tourDone } from '@/components/tour/scan-tour'
 
 type RowId = GradeArea | 'judge'
 export type RowDef = { id: RowId; label: string; what: string; kinds: string[]; icon: ReactNode }
@@ -45,6 +48,9 @@ function rowState(row: RowDef, run: RunStatus | null, scanning: boolean, grade: 
 }
 
 /** The health-check screen: one button scans every area, live progress per area, then one score out of 100. */
+const FIXABLE = new Set<string>(['listing', 'discovery', 'recommend', 'benchmark'])
+const FIX_BELOW = 95
+
 export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
   path: string
   info: PluginInfo | null
@@ -53,8 +59,20 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
   onScan: () => void
   actions?: ReactNode
 }) {
-  const { run, stopRun } = useGrade()
+  const { run, stopRun, client } = useGrade()
   const [stopping, setStopping] = useState(false)
+  const [fixTarget, setFixTarget] = useState<FixTarget | null>(null)
+  const [fixes, setFixes] = useState<FixListItem[]>([])
+  const [fixesTick, setFixesTick] = useState(0)
+  useEffect(() => {
+    let alive = true
+    client.call<{ fixes: FixListItem[] }>('list_fixes', { path })
+      .then((r) => alive && setFixes(r.fixes))
+      .catch((e: unknown) => console.error('list_fixes failed', e)) // the rows just show Quick fix
+    return () => {
+      alive = false
+    }
+  }, [client, path, fixesTick, report?.run])
   const mine = run && run.path === path ? run : null
   const scanning = mine?.state === 'running'
   useEffect(() => {
@@ -83,16 +101,32 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
   const rows = ROWS.map((r) => ({ def: r, st: rowState(r, mine, scanning, grade, info, judged) }))
   const issues = useMemo(() => issueList(grade, info?.listing.findings), [grade, info])
 
+  // The guided tour opens once by itself, after the first finished scan has settled on screen.
+  const showTour = !!grade && !scanning && !fixTarget
+  useEffect(() => {
+    if (!showTour || tourDone()) return
+    const t = setTimeout(() => startTour('auto'), 1600)
+    return () => clearTimeout(t)
+  }, [showTour])
+
   const hud: HudState = scanning ? 'scanning' : mine?.state === 'error' ? 'error' : mine?.state === 'stopped' ? 'stopped' : grade ? 'done' : 'idle'
   return (
-    <HudFrame state={hud} title="health scan" meta={info ? `${info.plugin.name} v${info.plugin.version}` : undefined}>
+    <HudFrame state={hud} title="health scan" meta={info ? `${info.plugin.name} v${info.plugin.version}` : undefined}
+      extra={grade && !scanning ? (
+        <button type="button" onClick={() => startTour('help')}
+          className="flex items-center gap-1 rounded px-1.5 py-0.5 tracking-[0.18em] text-white/60 uppercase ring-1 ring-white/15 hover:bg-white/10 hover:text-white">
+          <CircleHelpIcon className="size-3.5" /> Guide
+        </button>
+      ) : undefined}>
       <div className="grid gap-8 p-6 sm:p-8 lg:grid-cols-[18rem_minmax(0,1fr)]">
         <div className="flex flex-col items-center gap-4">
+          <div data-tour="score" className="flex flex-col items-center gap-4">
           <Gauge mode={mode} percent={percent} score={overall ?? null} band={band} sessions={doneAll} />
           <div className="text-center">
             <div className="font-mono text-[11px] tracking-[0.3em] text-white/50 uppercase">Plugin health score</div>
             {grade?.low_confidence && !scanning && <div className="mt-1 text-xs text-amber-300/90">Few sessions: a rough read</div>}
             {!grade && !scanning && overall != null && <div className="mt-1 text-xs text-white/50">Listing only. Scan for the full score.</div>}
+          </div>
           </div>
           <div className="flex flex-wrap justify-center gap-2">
             {scanning ? (
@@ -105,11 +139,14 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
                 {stopping ? 'Stopping…' : 'Stop scan'}
               </Button>
             ) : (
-              <Button size="lg" className="bg-[#ff4a1c] px-8 text-white shadow-[0_0_24px_rgba(255,74,28,0.45)] hover:bg-[#ff6a40]" disabled={!canScan || !!(run && run.state === 'running')} onClick={onScan}>
+              <Button size="lg" data-tour="scan" className="bg-[#ff4a1c] px-8 text-white shadow-[0_0_24px_rgba(255,74,28,0.45)] hover:bg-[#ff6a40]" disabled={!canScan || !!(run && run.state === 'running')} onClick={() => {
+                track(grade ? 'scan_again_clicked' : 'scan_now_clicked')
+                onScan()
+              }}>
                 <RadarIcon /> {grade ? 'Scan again' : 'Scan now'}
               </Button>
             )}
-            {!scanning && actions}
+            {!scanning && actions && <span data-tour="save" className="flex flex-wrap justify-center gap-2">{actions}</span>}
           </div>
           {!canScan && !scanning && <p className="max-w-60 text-center text-xs text-white/50">Add discovery questions or test cases first, then scan.</p>}
           {run?.state === 'running' && !mine && <p className="max-w-60 text-center text-xs text-white/50">Another plugin is being scanned.</p>}
@@ -118,9 +155,13 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
         <div className="min-w-0 space-y-4">
           <Ticker run={mine} scanning={scanning} />
           {mine && <Telemetry run={mine} doneAll={doneAll} totalAll={totalAll} />}
-          <ul className="space-y-2">
+          <ul className="space-y-2" data-tour="areas">
             {rows.map(({ def, st }, i) => (
-              <AreaRow key={def.id} def={def} st={st} grade={grade} index={i} />
+              <AreaRow key={def.id} def={def} st={st} grade={grade} index={i}
+                fix={scanning || !grade ? undefined : rowFix(def.id, st, fixes, (t) => {
+                  track('fix_clicked', { area: t.area, resume: !!t.fixId, score: st.score ?? undefined })
+                  setFixTarget(t)
+                })} />
             ))}
           </ul>
           {scanning && mine && <ScanLog run={mine} />}
@@ -128,6 +169,10 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
           {!scanning && <Issues issues={issues} />}
         </div>
       </div>
+      <FixSheet path={path} target={fixTarget} onClose={() => {
+        setFixTarget(null)
+        setFixesTick((n) => n + 1)
+      }} onFinished={() => setFixesTick((n) => n + 1)} />
       <div className="sr-only" aria-live="polite">
         {scanning ? `Scanning ${Math.floor(percent)} percent` : mode === 'done' && overall != null ? `Scan finished. Score ${overall}` : ''}
       </div>
@@ -135,7 +180,9 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
   )
 }
 
-export function AreaRow({ def, st, grade, index = 0 }: { def: RowDef; st: RowState; grade: Grade | undefined; index?: number }) {
+export type RowFix = { label: string; running: boolean; onClick: () => void }
+
+export function AreaRow({ def, st, grade, index = 0, fix }: { def: RowDef; st: RowState; grade: Grade | undefined; index?: number; fix?: RowFix }) {
   const pct = st.total ? (100 * st.done) / st.total : st.status === 'done' ? 100 : 0
   const b = bandOf(st.score)
   const lift = def.id === 'benchmark' ? grade?.areas.benchmark?.lift : undefined
@@ -173,6 +220,17 @@ export function AreaRow({ def, st, grade, index = 0 }: { def: RowDef; st: RowSta
           </span>
         )}
         <span className="shrink-0"><RowStatus st={st} band={b} /></span>
+        {fix && (
+          <button type="button" onClick={fix.onClick} aria-label={`${fix.label}: ${def.label}`} data-tour="fix"
+            title="Codex improves this area on a new branch and checks it. Nothing is pushed until you say so."
+            className={cn('pg-fixbtn inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ring-1 transition-colors focus-visible:outline-2 focus-visible:outline-orange-300',
+              fix.running ? 'bg-orange-500/15 text-orange-200 ring-orange-400/40'
+                : fix.label === 'Fix' ? 'bg-[#ff4a1c] text-white ring-[#ff4a1c] hover:bg-[#ff6a40]'
+                  : 'bg-white/5 text-white/85 ring-white/20 hover:bg-orange-500/15 hover:text-orange-100 hover:ring-orange-400/50')}>
+            {fix.running ? <Loader2Icon className="size-3.5 animate-spin" /> : <WandSparklesIcon className="size-3.5" />}
+            {fix.label}
+          </button>
+        )}
       </div>
       {(st.status === 'active' || st.status === 'queued') && (
         <div className="relative mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
@@ -183,6 +241,19 @@ export function AreaRow({ def, st, grade, index = 0 }: { def: RowDef; st: RowSta
       )}
     </li>
   )
+}
+
+type FixListItem = { id: string; area: GradeArea; state: string; verdict: string | null; pr: string | null }
+
+/** The row's fix button: resume a fix in flight or waiting for review, else offer one when the score has room. */
+function rowFix(id: string, st: RowState, fixes: FixListItem[], open: (t: FixTarget) => void): RowFix | undefined {
+  if (!FIXABLE.has(id)) return undefined
+  const area = id as GradeArea
+  const last = fixes.find((f) => f.area === area)
+  if (last && ['preparing', 'fixing', 'checking', 'verifying'].includes(last.state)) return { label: 'Fixing', running: true, onClick: () => open({ area, fixId: last.id }) }
+  if (last && last.state === 'ready') return { label: last.pr ? 'PR opened' : 'Review fix', running: false, onClick: () => open({ area, fixId: last.id }) }
+  if (st.status !== 'done' || st.score == null || st.score >= FIX_BELOW) return undefined
+  return { label: 'Fix', running: false, onClick: () => open({ area }) }
 }
 
 function RowStatus({ st, band }: { st: RowState; band: ReturnType<typeof bandOf> }) {
@@ -285,12 +356,12 @@ export function ModelChips({ grade }: { grade: Grade }) {
 export function Issues({ issues }: { issues: { text: string; detail: string }[] }) {
   if (!issues.length) return null
   return (
-    <div className="rounded-xl bg-white/5 p-4 ring-1 ring-white/10">
+    <div className="rounded-xl bg-white/5 p-4 ring-1 ring-white/10" data-tour="issues">
       <div className="mb-2 flex items-center gap-2 text-sm font-medium"><AlertTriangleIcon className="size-4 text-amber-300" /> Fix these first <span className="font-mono text-[10px] text-white/40">{issues.length} found</span></div>
       <ul className="space-y-2">
         {issues.slice(0, 5).map((i, n) => (
           <li key={n} className="pg-in flex gap-2 text-sm" style={{ animationDelay: `${300 + n * 110}ms` }}>
-            <span className="mt-0.5 shrink-0 rounded bg-amber-400/15 px-1.5 font-mono text-[10px] leading-4 tracking-wider text-amber-300 ring-1 ring-amber-300/30">WARN</span>
+            <span className="mt-0.5 shrink-0 self-start rounded bg-amber-400/15 px-1.5 font-mono text-[10px] leading-4 tracking-wider text-amber-300 ring-1 ring-amber-300/30">WARN</span>
             <span>
               {i.text} <span className="text-white/50">· {i.detail}</span>
             </span>

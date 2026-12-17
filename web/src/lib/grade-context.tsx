@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { toast } from 'sonner'
 import { ToolError, type GradeClient } from './mcp'
 import type { Area, Estimate, RunStatus } from './types'
+import { errorCode, track } from './track'
 
 export type RunRequest = {
   path: string
@@ -73,6 +74,10 @@ export function GradeProvider({ client, onDisconnect, children }: { client: Grad
     let failures = 0
     const finish = (st: RunStatus) => {
       setFinished((n) => n + 1)
+      const counts = { sessions: st.done, total: st.total, minutes: st.finished ? Math.round((Date.parse(st.finished) - Date.parse(st.started)) / 6000) / 10 : undefined }
+      if (st.state === 'done') track('scan_finished', counts)
+      else if (st.state === 'stopped') track('scan_stopped', counts)
+      else track('scan_error', { ...counts, stage: 'run', code: errorCode(st.error) })
       if (st.state === 'done') toast.success('Grading finished', { description: `${st.done} sessions` })
       else if (st.state === 'stopped') toast.warning('Grading stopped', { description: `${st.stop_reason ? st.stop_reason + '. ' : ''}What finished was scored.` })
       else toast.error('Grading failed', { description: st.error ?? undefined })
@@ -92,6 +97,7 @@ export function GradeProvider({ client, onDisconnect, children }: { client: Grad
         if (e instanceof ToolError || failures >= 5) {
           const lost = e instanceof ToolError ? `The server no longer knows this run (was it restarted?). ${msg}` : msg
           setRun((prev) => (prev ? { ...prev, state: 'error', error: lost } : prev))
+          track('scan_error', { stage: 'poll', code: e instanceof ToolError ? 'not_found' : errorCode(e) })
           toast.error('Lost track of the run', { description: lost })
           return
         }
@@ -113,6 +119,7 @@ export function GradeProvider({ client, onDisconnect, children }: { client: Grad
         setPending((p) => (p && p.req === req ? { ...p, estimate: r.estimate } : p))
       } catch (e) {
         setPending((p) => (p && p.req === req ? { ...p, error: e instanceof Error ? e.message : String(e) } : p))
+        track('scan_error', { stage: 'estimate', code: errorCode(e) })
       }
     },
     [client],
@@ -129,8 +136,10 @@ export function GradeProvider({ client, onDisconnect, children }: { client: Grad
       setRun({ run_id: r.run_id, run: r.run_id, state: 'running', done: 0, total: r.total, error: null, log: [], cursor: 0,
         started: new Date().toISOString(), finished: null, stop_reason: null, path: pending.req.path })
       setPending(null)
+      track('scan_started', { areas: pending.req.only.join('+'), sessions: r.total, models: pending.req.models?.length ?? 0, cases: pending.req.cases?.length ?? 0 })
     } catch (e) {
       setPending({ ...pending, starting: false, error: e instanceof Error ? e.message : String(e) })
+      track('scan_error', { stage: 'start', code: errorCode(e) })
     }
   }, [client, pending])
 
@@ -138,6 +147,7 @@ export function GradeProvider({ client, onDisconnect, children }: { client: Grad
     if (!runId.current) return false
     try {
       await client.call('stop_run', { run_id: runId.current })
+      track('scan_stop_clicked')
       toast.info('Stopping…', { description: 'Running sessions end; finished ones are still scored.' })
       return true
     } catch (e) {
@@ -156,7 +166,10 @@ export function GradeProvider({ client, onDisconnect, children }: { client: Grad
       pending,
       requestRun,
       confirmRun,
-      cancelRun: () => setPending(null),
+      cancelRun: () => {
+        track('scan_cancelled')
+        setPending(null)
+      },
       stopRun,
       dismissRun: () => setRun(null),
     }),

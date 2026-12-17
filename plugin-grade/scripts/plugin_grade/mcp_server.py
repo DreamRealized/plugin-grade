@@ -36,11 +36,13 @@ from . import report as report_mod
 from . import score as score_mod
 from . import tomlw
 from . import checks as checks_mod
+from . import fix as fix_mod
 from .checks import SECRET_DIRS
 from .codexenv import AuthBridge, CodexError, feature_names, find_codex, isolation_flags, user_codex_home
+from . import runner as runner_mod
 from .runner import Options, Runner, estimate, plan
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 AREAS = {"geo", "rec", "bench"}
@@ -138,6 +140,39 @@ TOOLS = [
      "inputSchema": _schema({"path": PATH, "run": RUN, "text": {"type": "string"}, "item": {"type": "string"},
                              "model": {"type": "string"}, "arm": {"type": "string"}, "kind": {"type": "string"}}, ["path"]),
      "annotations": RO},
+    {"name": "start_fix", "title": "Quick fix",
+     "description": "Fix one area of the plugin from its latest scan: Codex edits the plugin on a new git branch (the user's "
+                    "checkout is untouched), then the same scan runs on the original and the fixed plugin on held-out "
+                    "questions. Without confirm=true it only returns the plan and cost; show it to the user first.",
+     "inputSchema": _schema({"path": PATH, "area": {"enum": list(fix_mod.AREAS)}, "run": RUN,
+                             "note": {"type": "string", "description": "a hint from the plugin author for the fixer"},
+                             "model": {"type": "string", "description": "the bench model that writes the fix (default the first)"},
+                             "confirm": {"type": "boolean"}}, ["path", "area"]),
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}},
+    {"name": "fix_status", "title": "Fix progress",
+     "description": "State of a fix: log, the diff, the before/after check with 95% intervals, the verdict and the PR.",
+     "inputSchema": _schema({"fix_id": {"type": "string"}, "since": {"type": "integer", "minimum": 0}, "path": PATH}, ["fix_id"]),
+     "annotations": RO},
+    {"name": "stop_fix", "title": "Stop a fix",
+     "description": "Stop a running fix. Nothing is committed.",
+     "inputSchema": _schema({"fix_id": {"type": "string"}, "path": PATH}, ["fix_id"]),
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
+    {"name": "list_fixes", "title": "List fixes",
+     "description": "Fixes started from this server for a plugin, newest first.",
+     "inputSchema": _schema({"path": PATH}, ["path"]), "annotations": RO},
+    {"name": "open_pr", "title": "Open pull request",
+     "description": "Push a ready fix's branch with the user's own git login and open a pull request with gh. Without "
+                    "confirm=true it only returns the repository, branches and title; the user must agree first.",
+     "inputSchema": _schema({"fix_id": {"type": "string"}, "confirm": {"type": "boolean"}, "path": PATH}, ["fix_id"]),
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}},
+    {"name": "apply_fix", "title": "Apply a fix",
+     "description": "For a plugin that is not in git: copy a ready fix's files into the plugin. Needs confirm=true.",
+     "inputSchema": _schema({"fix_id": {"type": "string"}, "confirm": {"type": "boolean"}, "path": PATH}, ["fix_id"]),
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}},
+    {"name": "discard_fix", "title": "Discard a fix",
+     "description": "Delete a fix that was not pushed: its branch, worktree and files.",
+     "inputSchema": _schema({"fix_id": {"type": "string"}, "path": PATH}, ["fix_id"]),
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}},
 ]
 
 
@@ -208,9 +243,10 @@ class ActiveRun:
 
 
 class RunManager:
-    def __init__(self):
-        self.lock = threading.RLock()
+    def __init__(self, lock: threading.RLock | None = None):
+        self.lock = lock or threading.RLock()
         self.runs: dict[str, ActiveRun] = {}
+        self.busy = lambda: None  # set by the server: a fix holding Codex
 
     def active(self) -> ActiveRun | None:
         with self.lock:
@@ -219,6 +255,8 @@ class RunManager:
     def start(self, bench, codex: str, opts: Options, jobs: list) -> ActiveRun:
         with self.lock:
             cur = self.active()
+            if not cur and (other := self.busy()):
+                raise ToolError(f"a fix is running ({other}); wait for it to finish")
             if cur:
                 raise ToolError(f"a run is already running ({cur.id}, {cur.status()['done']}/{cur.total}); "
                                 "stop it or wait for it to finish")
@@ -256,7 +294,12 @@ class RunManager:
 class Server:
     def __init__(self, roots: list[Path] | None = None):
         self.roots = [Path(r).expanduser().resolve() for r in roots] if roots else []
-        self.runs = RunManager()
+        # regression (review): two locks taken in opposite orders by start_run and start_fix could deadlock.
+        # One lock guards both: at most one heavy job holds Codex.
+        lock = threading.RLock()
+        self.runs = RunManager(lock)
+        self.fixes = fix_mod.FixManager(busy=lambda: getattr(self.runs.active(), "id", None), lock=lock)
+        self.runs.busy = lambda: getattr(self.fixes.active(), "id", None)
 
     # -- paths ---------------------------------------------------------------
     def _inside(self, p: Path) -> Path:
@@ -321,9 +364,10 @@ class Server:
         runs = self._runs_dir(path)
         finished = sorted((d for d in runs.glob("*") if (d / "summary.json").is_file()), key=lambda d: d.name) if runs.is_dir() else []
         if ref in (None, "", "latest"):
-            if not finished:
-                raise ToolError(f"no runs yet in {runs}. Start one with start_run.")
-            return finished[-1]
+            scans = [d for d in finished if not runner_mod.is_fix_check(d.name)]  # regression: fix checks ran on a copy
+            if not scans:
+                raise ToolError(f"no scans yet in {runs}. Start one with start_run.")
+            return scans[-1]
         if not isinstance(ref, str) or not RUN_NAME.match(ref) or ref in (".", ".."):
             raise ToolError(f"run: {ref!r} is not a run name; use a name from list_runs")
         d = runs / ref
@@ -544,6 +588,97 @@ class Server:
             ar.runner.request_stop()
         return f"stopping {ar.id}", ar.status()
 
+    # -- quick fix -------------------------------------------------------------
+    def t_start_fix(self, a):
+        b = self._load(a.get("path"))
+        area = a.get("area")
+        if area not in fix_mod.AREAS:
+            raise ToolError(f"area: one of {', '.join(fix_mod.AREAS)}")
+        try:
+            run = self._run_dir(a.get("path"), a.get("run"))
+        except ToolError as e:
+            raise ToolError(f"Quick fix starts from a scan: {e}") from e
+        note = a.get("note") or ""
+        if not isinstance(note, str) or len(note) > 2000:
+            raise ToolError("note: text up to 2000 characters")
+        try:
+            job = fix_mod.FixJob(b, find_codex(), area, run, note=note, model=a.get("model"))
+        except fix_mod.FixError as e:
+            raise ToolError(str(e)) from e
+        est = job.estimate()
+        if a.get("confirm") is not True:
+            return (f"needs confirmation: {est['sessions']} Codex sessions, about {est['minutes']} min; the fix lands on "
+                    f"{est['branch'] or 'a private copy'}. Call again with confirm=true after the user agrees."), est
+        try:
+            self.fixes.start(job)
+        except fix_mod.FixError as e:
+            raise ToolError(str(e)) from e
+        return f"started fix {job.id} on {job.branch or 'a private copy'}", {**est, "started": True, "fix_id": job.id}
+
+    def _fix(self, a) -> fix_mod.FixJob:
+        try:
+            return self.fixes.get(a.get("fix_id"))
+        except fix_mod.FixError as e:
+            if not a.get("path"):
+                raise ToolError(f"{e}; pass the plugin's path to read a fix from an earlier server") from e
+        # regression (review): fixes from before a restart are read back from disk, so they can still be
+        # opened, reviewed and discarded
+        try:
+            job = fix_mod.restore(self._load(a.get("path")), a.get("fix_id"))
+        except fix_mod.FixError as e:
+            raise ToolError(str(e)) from e
+        return self.fixes.adopt(job)
+
+    def t_fix_status(self, a):
+        st = self._fix(a).status(int(a.get("since") or 0))
+        return f"{st['state']}" + (f": {st['verdict']}" if st.get("verdict") else ""), st
+
+    def t_stop_fix(self, a):
+        f = self._fix(a)
+        if f.thread.is_alive():
+            f.request_stop()
+        return f"stopping {f.id}", {"fix_id": f.id, "state": f.state}
+
+    def t_list_fixes(self, a):
+        root = self._plugin_dir(a.get("path"))
+        out = [{"id": f.id, "area": f.area, "state": f.state, "verdict": f.verdict, "branch": f.branch,
+                "title": f.result.get("title", ""), "pr": f.pr.get("url"), "created": f.created}
+               for f in reversed(list(self.fixes.fixes.values())) if f.plugin_root == root and f.state != "discarded"]
+        seen = {f["id"] for f in out}
+        try:
+            earlier = fix_mod.listed(self._load(a.get("path")))
+        except ToolError:
+            earlier = []
+        for f in earlier:  # fixes from before this server started
+            if f["id"] not in seen and f.get("state") != "discarded":
+                out.append({"id": f["id"], "area": f["area"], "state": f["state"], "verdict": f.get("verdict"),
+                            "branch": f.get("branch"), "title": (f.get("result") or {}).get("title", ""),
+                            "pr": (f.get("pr") or {}).get("url"), "created": f.get("created")})
+        return f"{len(out)} fix(es)", {"fixes": out}
+
+    def _fix_action(self, fn, *args):
+        try:
+            return fn(*args)
+        except fix_mod.FixError as e:
+            raise ToolError(str(e)) from e
+
+    def t_open_pr(self, a):
+        r = self._fix_action(self._fix(a).open_pr, a.get("confirm") is True)
+        if not r["opened"]:
+            return (f"needs confirmation: push {r['branch']} to {r['remote']} and open a pull request into {r['base']}"
+                    f"{' on ' + r['repo'] if r.get('repo') else ''} titled \"{r['title']}\". Call again with confirm=true "
+                    "after the user agrees."), r
+        return "pull request: " + (r.get("url") or r.get("compare_url") or "pushed"), r
+
+    def t_apply_fix(self, a):
+        r = self._fix_action(self._fix(a).apply, a.get("confirm") is True)
+        return (f"applied {len(r['files'])} file(s)" if r["applied"] else
+                f"needs confirmation: copy {len(r['files'])} file(s) into the plugin"), r
+
+    def t_discard_fix(self, a):
+        r = self._fix_action(self._fix(a).discard)
+        return "discarded", r
+
     def t_list_runs(self, a):
         runs = self._runs_dir(a.get("path"))
         out = []
@@ -559,7 +694,8 @@ class Server:
             out.append({"run": d.name, "target": m.get("target"), "version": m.get("target_version"), "hash": m.get("target_hash"),
                         "models": m.get("models", []), "jobs": m.get("jobs"), "started": m.get("started"),
                         "finished": m.get("finished"), "stopped": m.get("stopped", False), "tag": (m.get("options") or {}).get("tag", ""),
-                        "areas": (m.get("options") or {}).get("only", []), "errors": len(s.get("errors", []))})
+                        "areas": (m.get("options") or {}).get("only", []), "errors": len(s.get("errors", [])),
+                        "fix_check": runner_mod.is_fix_check(d.name)})
         return f"{len(out)} run(s)", {"runs": out}
 
     def t_show_report(self, a):
@@ -693,6 +829,7 @@ def serve_stdio(server: Server) -> int:
                 sys.stdout.write(json.dumps(resp) + "\n")
                 sys.stdout.flush()
     server.runs.stop_all()
+    server.fixes.stop_all()
     return 0
 
 

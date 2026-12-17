@@ -10,7 +10,8 @@ export type RunArea = (req: { label: string; only: Area[]; cases?: string[]; spl
 
 /** The newest complete run that covered this area (a stopped one only if there is nothing else), and its report. */
 export function useAreaReport(path: string, runs: RunEntry[] | undefined, area: Area | null) {
-  const covering = runs?.filter((r) => !area || r.areas.includes(area)) ?? []
+  // regression: a Quick fix's check runs score a copy (original or fixed), never the plugin's own latest scan
+  const covering = runs?.filter((r) => !r.fix_check && (!area || r.areas.includes(area))) ?? []
   const run = (covering.find((r) => !r.stopped) ?? covering[0])?.run ?? null
   const r = useTool<Report>('show_report', run ? { path, run } : null, run ? `${path}|${run}` : null)
   return { run, ...r }

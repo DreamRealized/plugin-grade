@@ -398,6 +398,14 @@ class Home:
                         pass
                     proc.wait()
             finally:
+                # regression (review 2): processes a session left running kept writing after it ended
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                # A child that started its own session (setsid) is out of reach here, and macOS hides other
+                # processes' environments, so it cannot be found by a mark. It stays in Codex's sandbox, and Quick fix
+                # uses only bytes it read before (see fix._guard), so it cannot change a result.
                 with _LIVE_LOCK:
                     _LIVE.discard(proc)
         tail = err_path.read_text(errors="replace")[-1500:] if err_path.exists() else ""

@@ -9,8 +9,9 @@ import { HOSTED, cloud, cloudHere, useCloudUser, type CloudRun } from '@/lib/clo
 import { BAND } from '@/lib/grade'
 import type { PublicReport } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { errorCode, track } from '@/lib/track'
 
-function Frame({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
+export function Frame({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
   return (
     <div className="min-h-svh bg-background">
       <header className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur">
@@ -26,7 +27,7 @@ function Frame({ children, right }: { children: React.ReactNode; right?: React.R
   )
 }
 
-function Account() {
+export function Account() {
   const { user, signOut } = useCloudUser()
   if (!user) return null
   return (
@@ -103,9 +104,11 @@ export function HistoryPage() {
         await cloud.remove(id)
         toast.success('Deleted')
       }
+      track(what === 'share' ? 'share_created' : what === 'unshare' ? 'share_turned_off' : 'saved_scan_deleted', { from: 'history' })
       load()
     } catch (e) {
       console.error('cloud:', what, e)
+      track('history_error', { action: what, code: errorCode(e) })
       toast.error(`Could not ${what}`, { description: e instanceof Error ? e.message : String(e) })
     } finally {
       setBusy(null)

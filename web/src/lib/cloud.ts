@@ -5,7 +5,7 @@ import type { Band, PublicReport } from './types'
 export const HOSTED = 'https://plugin-grade.vercel.app'
 export const cloudHere = !['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
 
-export type CloudUser = { uid: string; login: string; name: string; avatar: string }
+export type CloudUser = { uid: string; login: string; name: string; avatar: string; admin?: boolean }
 export type CloudRun = {
   id: string
   target: string
@@ -60,7 +60,12 @@ export const cloud = {
   share: (id: string) => api<{ token: string; url: string }>(`runs/${id}/share`, send('POST')),
   unshare: (id: string) => api<void>(`runs/${id}/share`, send('DELETE')),
   shared: (token: string) => api<{ report: PublicReport; uploaded_at: string }>(`shared/${token}`),
+  stats: (days = 14) => api<AdminStats>(`admin/stats?days=${days}`),
 }
+
+export type AdminDay = { date: string; counts: Record<string, number>; dims: Record<string, Record<string, number>>; sums: Record<string, Record<string, number>>; users: number }
+export type AdminPlugin = { target: string; best: number | null; latest: number | null; band: Band | null; scans: number; savers: number; models: string[]; updated: string }
+export type AdminStats = { days: AdminDay[]; plugins: AdminPlugin[] }
 
 /** The signed-in GitHub account, shared by every component on the page. */
 type MeState = { user: CloudUser | null; loading: boolean; error: string | null }
