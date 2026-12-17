@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
-import { handle, type Deps } from './routes.js'
+import { handle, SignInExpired, type Deps } from './routes.js'
 import { MemoryStore, type Store } from './store.js'
 import { sign } from './session.js'
 
@@ -83,7 +83,9 @@ describe('sign-in', () => {
     const oauthCookie = start.headers.get('set-cookie')!.split(';')[0]
 
     const bad = await handle(req('GET', `auth/callback?code=good-code&state=other`, { cookie: oauthCookie }), d)
-    assert.equal(bad.status, 400)
+    assert.equal(bad.status, 302)
+    assert.equal(bad.headers.get('location'), `${SITE}/history?signin=expired`)
+    assert.ok(!bad.headers.getSetCookie().some((c) => c.startsWith('pg_session=') && !c.startsWith('pg_session=;')))
 
     const ok = await handle(req('GET', `auth/callback?code=good-code&state=${state}`, { cookie: oauthCookie }), d)
     assert.equal(ok.status, 302)
@@ -340,6 +342,40 @@ describe('review fixes', () => {
   it('a malformed path is a 404, not a crash', async () => {
     const r = await handle(new Request(`${SITE}/api/cloud?__route=runs/%25`, { headers: { cookie: cookieFor() } }), deps())
     assert.equal(r.status, 404)
+  })
+
+  // regression: refreshing the page GitHub sent back to (or opening it again) showed a raw
+  // "Something went wrong on our side" error instead of taking the person back to sign in.
+  it('reloading the callback after signing in goes back to the site, still signed in', async () => {
+    const d = deps()
+    const r = await handle(req('GET', 'auth/callback?code=good-code&state=used', { cookie: cookieFor() }), d)
+    assert.equal(r.status, 302)
+    assert.equal(r.headers.get('location'), `${SITE}/history`)
+  })
+
+  it('reloading the callback when not signed in asks to sign in again', async () => {
+    const r = await handle(req('GET', 'auth/callback?code=good-code&state=used'), deps())
+    assert.equal(r.status, 302)
+    assert.equal(r.headers.get('location'), `${SITE}/history?signin=expired`)
+  })
+
+  it('a used or expired GitHub code asks to sign in again and sets no session', async () => {
+    const d = deps({ fetchGitHubUser: async () => { throw new SignInExpired('The code passed is incorrect or expired.') } })
+    const start = await handle(req('GET', 'auth/github?next=%2Fhistory'), d)
+    const state = new URL(start.headers.get('location')!).searchParams.get('state')!
+    const r = await handle(req('GET', `auth/callback?code=old&state=${state}`, { cookie: start.headers.get('set-cookie')!.split(';')[0] }), d)
+    assert.equal(r.status, 302)
+    assert.equal(r.headers.get('location'), `${SITE}/history?signin=expired`)
+    assert.ok(!r.headers.getSetCookie().some((c) => /^pg_session=[^;]/.test(c)))
+  })
+
+  it('any other GitHub failure goes back to the site with a retry message', async () => {
+    const d = deps({ fetchGitHubUser: async () => { throw new Error('GitHub sign-in failed: incorrect_client_credentials') } })
+    const start = await handle(req('GET', 'auth/github?next=%2Fhistory'), d)
+    const state = new URL(start.headers.get('location')!).searchParams.get('state')!
+    const r = await handle(req('GET', `auth/callback?code=x&state=${state}`, { cookie: start.headers.get('set-cookie')!.split(';')[0] }), d)
+    assert.equal(r.status, 302)
+    assert.equal(r.headers.get('location'), `${SITE}/history?signin=failed`)
   })
 
   it('a cancelled GitHub sign-in goes back to the site', async () => {

@@ -1,4 +1,4 @@
-import type { GitHubUser } from './routes.js'
+import { SignInExpired, type GitHubUser } from './routes.js'
 
 /** OAuth code -> access token -> public profile. The token is used once here and never stored. */
 export function gitHubUserFetcher(clientId: string, clientSecret: string) {
@@ -9,7 +9,11 @@ export function gitHubUserFetcher(clientId: string, clientSecret: string) {
       body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code, redirect_uri: redirectUri }),
     })
     const tok = (await tr.json()) as { access_token?: string; error?: string; error_description?: string }
-    if (!tok.access_token) throw new Error(`GitHub sign-in failed: ${tok.error_description ?? tok.error ?? tr.status}`)
+    if (!tok.access_token) {
+      const why = `GitHub sign-in failed: ${tok.error_description ?? tok.error ?? tr.status}`
+      // bad_verification_code: the code was already used or is older than ten minutes
+      throw tok.error === 'bad_verification_code' ? new SignInExpired(why) : new Error(why)
+    }
     const ur = await fetch('https://api.github.com/user', {
       headers: { authorization: `Bearer ${tok.access_token}`, accept: 'application/vnd.github+json', 'user-agent': 'plugin-grade' },
     })

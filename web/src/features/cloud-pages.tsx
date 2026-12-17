@@ -43,6 +43,12 @@ function Account() {
 const fmt = (iso: string) => (iso ? new Date(iso).toLocaleString() : '')
 
 /** /history: every scan this GitHub account saved. */
+const SIGNIN_NOTE: Record<string, string> = {
+  cancelled: 'GitHub sign-in was cancelled. Nothing was saved.',
+  expired: 'That sign-in link was already used or ran out. Sign in again.',
+  failed: 'GitHub sign-in did not work just now. Try again in a minute.',
+}
+
 export function HistoryPage() {
   const { user, loading, error: meError } = useCloudUser()
   const [runs, setRuns] = useState<CloudRun[] | null>(null)
@@ -71,8 +77,8 @@ export function HistoryPage() {
       <Frame>
         <div className="mx-auto flex max-w-md flex-col items-center gap-4 py-24 text-center">
           <h1 className="text-2xl font-semibold">Your saved scans</h1>
-          {new URLSearchParams(window.location.search).get('signin') === 'cancelled' && (
-            <Alert><AlertDescription>GitHub sign-in was cancelled. Nothing was saved.</AlertDescription></Alert>
+          {SIGNIN_NOTE[new URLSearchParams(window.location.search).get('signin') ?? ''] && (
+            <Alert><AlertDescription>{SIGNIN_NOTE[new URLSearchParams(window.location.search).get('signin') ?? '']}</AlertDescription></Alert>
           )}
           <p className="text-sm text-muted-foreground">Sign in with GitHub to see scans you saved. Plugin Grade reads only your public profile.</p>
           <Button size="lg" asChild>

@@ -80,6 +80,9 @@ async function listed(store: Store, uid: string, id: string): Promise<Entry | un
   return (await store.getJSON<Index>(indexPath(uid)))?.value.runs.find((r) => r.id === id)
 }
 
+/** GitHub refused the sign-in code because it was already used or ran out (a reload of the callback page). */
+export class SignInExpired extends Error {}
+
 export async function handle(req: Request, d: Deps): Promise<Response> {
   try {
     return await route(req, d)
@@ -120,8 +123,18 @@ async function route(req: Request, d: Deps): Promise<Response> {
     if (url.searchParams.get('error')) return empty(302, { location: `${d.site}/history?signin=cancelled` })
     const saved = verify<{ state: string; next: string; exp: number }>(readCookie(req.headers.get('cookie'), OAUTH), d.secret, nowSec)
     const code = url.searchParams.get('code')
-    if (!saved || !code || url.searchParams.get('state') !== saved.state) return err(400, 'Sign-in expired or was not started here. Go back and try again.')
-    const gh = await d.fetchGitHubUser(code, `${d.site}/api/auth/callback`)
+    // regression: a reload of this page (its code already spent, its state cookie gone) showed a raw server error.
+    // Signed in already: carry on. Otherwise: back to sign-in with a note.
+    const again = () => empty(302, { location: user ? `${d.site}/history` : `${d.site}/history?signin=expired`, 'cache-control': 'no-store' })
+    if (!saved || !code || url.searchParams.get('state') !== saved.state) return again()
+    let gh: GitHubUser
+    try {
+      gh = await d.fetchGitHubUser(code, `${d.site}/api/auth/callback`)
+    } catch (e) {
+      if (e instanceof SignInExpired) return again()
+      console.error('cloud api error /api/auth/callback', e)
+      return empty(302, { location: `${d.site}/history?signin=failed`, 'cache-control': 'no-store' })
+    }
     const session: User = { uid: `gh_${gh.id}`, login: gh.login, name: gh.name ?? gh.login, avatar: gh.avatar_url, exp: nowSec + SESSION_DAYS * 86400 }
     const headers = new Headers({ location: `${d.site}${safeNext(saved.next)}`, 'cache-control': 'no-store' })
     headers.append('set-cookie', cookie(SESSION, sign(session, d.secret), SESSION_DAYS * 86400))

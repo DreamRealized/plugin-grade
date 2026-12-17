@@ -51,7 +51,7 @@ export const cloud = {
       throw e
     }
   },
-  signInUrl: (next = window.location.pathname + window.location.search) => `/api/auth/github?next=${encodeURIComponent(next)}`,
+  signInUrl: (next = hereWithoutSignInNote()) => `/api/auth/github?next=${encodeURIComponent(next)}`,
   signOut: () => api<void>('auth/logout', send('POST')),
   upload: (report: PublicReport) => api<{ id: string }>('runs', send('POST', report)),
   list: () => api<{ runs: CloudRun[] }>('runs'),
@@ -99,6 +99,14 @@ export function useCloudUser() {
       setMe({ user: null, loading: false, error: null })
     },
   }
+}
+
+/** This page's path, minus the one-off ?signin= note, so signing in does not bring the note back. */
+function hereWithoutSignInNote() {
+  const q = new URLSearchParams(window.location.search)
+  q.delete('signin')
+  const rest = q.toString()
+  return window.location.pathname + (rest ? `?${rest}` : '')
 }
 
 /** Remember a save the user asked for before signing in, so it happens on return. */
