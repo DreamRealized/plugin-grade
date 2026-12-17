@@ -1,4 +1,4 @@
-import type { GitHubUser } from './routes'
+import type { GitHubUser } from './routes.js'
 
 /** OAuth code -> access token -> public profile. The token is used once here and never stored. */
 export function gitHubUserFetcher(clientId: string, clientSecret: string) {

@@ -6,8 +6,8 @@
 import { createReadStream, existsSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { extname, join, normalize } from 'node:path'
-import { handle } from './routes'
-import { MemoryStore } from './store'
+import { handle } from './routes.js'
+import { MemoryStore } from './store.js'
 
 const PORT = Number(process.env.PORT ?? 8791)
 const SITE = `http://plugin-grade.localhost:${PORT}`

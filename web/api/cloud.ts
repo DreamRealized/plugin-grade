@@ -1,6 +1,6 @@
-import { gitHubUserFetcher } from '../server/github'
-import { handle, type Deps } from '../server/routes'
-import { BlobStore } from '../server/store'
+import { gitHubUserFetcher } from '../server/github.js'
+import { handle, type Deps } from '../server/routes.js'
+import { BlobStore } from '../server/store.js'
 
 function need(name: string, minLength = 1): string {
   const v = process.env[name]

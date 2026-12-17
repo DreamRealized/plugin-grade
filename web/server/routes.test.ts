@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
-import { handle, type Deps } from './routes'
-import { MemoryStore, type Store } from './store'
-import { sign } from './session'
+import { handle, type Deps } from './routes.js'
+import { MemoryStore, type Store } from './store.js'
+import { sign } from './session.js'
 
 const SITE = 'https://plugin-grade.example'
 const SECRET = 'test-secret-0123456789abcdef0123456789'

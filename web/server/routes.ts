@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { Conflict, type Store } from './store'
-import { cookie, readCookie, sign, verify } from './session'
-import { MAX_BODY, validateReport } from './validate'
+import { Conflict, type Store } from './store.js'
+import { cookie, readCookie, sign, verify } from './session.js'
+import { MAX_BODY, validateReport } from './validate.js'
 
 export type GitHubUser = { id: number; login: string; name: string | null; avatar_url: string }
 
