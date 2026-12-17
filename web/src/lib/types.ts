@@ -99,7 +99,34 @@ export type ModelResult = {
   flags: string[]
 }
 
+export type GradeArea = 'listing' | 'discovery' | 'recommend' | 'benchmark'
+export type Band = 'excellent' | 'good' | 'fair' | 'poor'
+export type Grade = {
+  overall: number | null
+  band: Band | null
+  areas: Partial<Record<GradeArea, { score: number; n: number; by_model?: Record<string, number>; lift?: number; static?: boolean }>>
+  by_model: Record<string, number>
+  issues: { area: string; model: string; metric: string }[]
+  low_confidence: boolean
+  weights: Record<GradeArea, number>
+}
+
+/** The copy of a report that may be uploaded: scores, grade and advice, no prompts, paths or transcripts. */
+export type PublicReport = {
+  version: number
+  meta: Partial<Summary['meta']>
+  grade: Grade
+  models: Record<string, ModelResult>
+  cases: Summary['cases']
+  questions: Record<string, Record<string, { k: number; n: number }>>
+  errors: Record<string, number>
+  judges: Summary['judges']
+  listing: Listing | null
+  advice: string | null
+}
+
 export type Summary = {
+  grade?: Grade
   models: Record<string, ModelResult>
   cases: Record<string, Record<string, { score: number | null; checks: number | null; rubric: number | null; n: number }>>
   questions: Record<string, { kind: 'select' | 'offtopic'; split: string; by_model: Record<string, { k: number; n: number }> }>
@@ -137,7 +164,7 @@ export type RunEntry = {
   errors: number
 }
 
-export type Report = { view: 'report'; run: string; summary: Summary; runs: RunEntry[]; advice: string | null }
+export type Report = { view: 'report'; run: string; summary: Summary; runs: RunEntry[]; advice: string | null; public?: PublicReport }
 
 export type Estimate = { runs: Record<string, number>; total_runs: number; minutes: number; tokens: number; basis: string }
 
@@ -148,6 +175,10 @@ export type RunStatus = {
   done: number
   total: number
   error: string | null
+  /** sessions per kind (select, offtopic, recommend, bench) plus judge, for the scan screen */
+  areas?: Record<string, { done: number; total: number }>
+  /** sessions running right now */
+  active?: { kind: string; model: string; arm: string; item: string; text: string }[]
   log: string[]
   cursor: number
   started: string

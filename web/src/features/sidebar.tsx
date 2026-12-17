@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { FolderOpenIcon, LogOutIcon, PackageIcon, RefreshCwIcon } from 'lucide-react'
+import { CloudIcon, FolderOpenIcon, LogOutIcon, PackageIcon, RefreshCwIcon } from 'lucide-react'
+import { HOSTED, cloudHere, useCloudUser } from '@/lib/cloud'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -65,6 +66,7 @@ export function Sidebar({ selected, onSelect, className }: { selected: string | 
           </Button>
         </div>
       </form>
+      <CloudLine />
       <div className="flex items-center justify-between border-t p-3 text-xs text-muted-foreground">
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
@@ -75,5 +77,15 @@ export function Sidebar({ selected, onSelect, className }: { selected: string | 
         </Button>
       </div>
     </aside>
+  )
+}
+
+function CloudLine() {
+  const { user } = useCloudUser()
+  return (
+    <a href={cloudHere ? '/history' : `${HOSTED}/history`} className="flex items-center gap-2 border-t px-4 py-2.5 text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
+      {user?.avatar ? <img src={user.avatar} alt="" className="size-4 rounded-full" /> : <CloudIcon className="size-4" />}
+      <span className="truncate">{user ? `Saved scans · ${user.login}` : 'Saved scans'}</span>
+    </a>
   )
 }

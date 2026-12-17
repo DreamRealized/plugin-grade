@@ -189,6 +189,15 @@ class RunToolTests(Base):
         rep = self.tool("show_report", path=str(self.plugin), run=st["run"])["structuredContent"]
         self.assertIn("strong-model", rep["summary"]["models"])
 
+    def test_status_counts_each_area_for_the_scan_screen(self):
+        r = self.tool("start_run", path=str(self.plugin), only=["geo", "bench"], cases=["w1"], confirm=True)["structuredContent"]
+        st = self.wait(r["run_id"])
+        areas = st["areas"]
+        self.assertEqual(areas["select"], {"done": 1, "total": 1})
+        self.assertEqual(areas["bench"], {"done": 2, "total": 2})
+        self.assertEqual(sum(a["total"] for k, a in areas.items() if k != "judge"), st["total"])
+        self.assertEqual(st["active"], [])  # nothing in flight once it is over
+
     def test_only_one_run_at_a_time_and_stop(self):
         a = self.tool("start_run", path=str(self.plugin), only=["geo"], trials=5, confirm=True)["structuredContent"]
         b = self.tool("start_run", path=str(self.plugin), only=["geo"], confirm=True)
@@ -208,6 +217,13 @@ class ReportToolTests(Base):
         self.assertEqual(sc["run"], "2026-12-10T11-00-00-b")
         self.assertEqual([x["run"] for x in sc["runs"]], ["2026-12-10T11-00-00-b", "2026-12-10T10-00-00-a"])
         self.assertIn("widgets", r["content"][0]["text"])
+
+    def test_report_has_a_grade_and_a_copy_safe_to_upload(self):
+        make_run(self.plugin, "2026-12-10T10-00-00-a", 2)
+        sc = self.tool("show_report", path=str(self.plugin))["structuredContent"]
+        self.assertIn("overall", sc["summary"]["grade"])
+        self.assertEqual(sc["public"]["grade"], sc["summary"]["grade"])
+        self.assertNotIn("deploy it", json.dumps(sc["public"]))
 
     def test_compare_runs_gives_verdicts(self):
         make_run(self.plugin, "2026-12-10T10-00-00-a", 2, 16)

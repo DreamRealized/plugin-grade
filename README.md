@@ -103,6 +103,35 @@ again: `cd web && vercel build --prod && vercel deploy --prebuilt --prod`. Chrom
 `http://127.0.0.1`; Chrome may ask to allow local network access. Safari blocks it, so use the page
 served by `pgrade serve` there.
 
+### Scan screen and cloud saving
+
+The Overview tab opens on a health-check screen: **Scan now** runs every area (Discovery, Recommendations,
+Benchmark, then rubric judging) and shows each area's live progress and the Codex session in flight,
+then one score out of 100. Each area is 0–100; the overall score weights Discovery 35, Benchmark 40,
+Recommendations 15 and Listing 10 (areas not scanned are left out and the rest rescaled). Bands:
+90+ Excellent, 75+ Good, 50+ Needs work, below 50 Poor. Fewer than 10 sessions in an area marks the score
+as a rough read. The formula is `score.grade()` in `plugin-grade/scripts/plugin_grade/score.py`.
+
+On the hosted page, **Save to cloud** (sign in with GitHub) uploads the scan's public report: scores,
+intervals, counts and listing findings, never prompts, transcripts, advice or paths (`score.public_summary()`
+builds it; `web/server/validate.ts` checks every field's shape and size and refuses anything else; 30 saves an
+hour per account). Shared pages say the scores are self-reported. **Saved scans** (`/history`) lists them; each
+can get a share link (`/s/<token>`) that opens without signing in, turned off or deleted at any time.
+See [PRIVACY.md](PRIVACY.md).
+
+The cloud side is one Vercel Function (`web/api/cloud.ts`, logic in `web/server/routes.ts`) with a private
+Vercel Blob store. It needs these environment variables on the Vercel project:
+
+| Variable | What |
+|---|---|
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | a GitHub OAuth App with callback `https://plugin-grade.vercel.app/api/auth/callback` |
+| `SESSION_SECRET` | 32+ random characters, signs the session cookie |
+| `BLOB_READ_WRITE_TOKEN` | added by connecting a private Blob store (`vercel blob create-store plugin-grade-reports --access private`) |
+| `SITE_ORIGIN` | optional, defaults to `https://plugin-grade.vercel.app` |
+
+`cd web && pnpm test` runs the API tests; `npx tsx server/dev.ts` runs the page and API locally with an
+in-memory store and a fake GitHub sign-in at http://plugin-grade.localhost:8791.
+
 The same tools are available to any MCP client over stdio with `pgrade mcp` (for example as a
 `[mcp_servers]` entry in Codex): `doctor`, `list_plugins`, `inspect_plugin`, `load_bench`,
 `save_bench`, `estimate`, `start_run`, `run_status`, `stop_run`, `list_runs`, `show_report`,

@@ -128,3 +128,37 @@
     @apply font-sans;
     }
 }
+/* ---------------------------------------------------------------- scan screen */
+@keyframes pg-sweep {
+    to { transform: rotate(360deg); }
+}
+@keyframes pg-ping {
+    0% { transform: scale(0.6); opacity: 0.55; }
+    100% { transform: scale(1.25); opacity: 0; }
+}
+@keyframes pg-shimmer {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(300%); }
+}
+@keyframes pg-blink {
+    50% { opacity: 0.25; }
+}
+.pg-sweep { animation: pg-sweep 2.4s linear infinite; }
+.pg-ping { animation: pg-ping 2.4s cubic-bezier(0, 0, 0.2, 1) infinite; }
+.pg-shimmer { animation: pg-shimmer 1.4s ease-in-out infinite; }
+.pg-blink { animation: pg-blink 1s steps(2, start) infinite; }
+.pg-scanner {
+    background:
+        radial-gradient(120% 80% at 20% 0%, oklch(0.32 0.09 255 / 0.9), transparent 60%),
+        radial-gradient(90% 70% at 100% 100%, oklch(0.35 0.12 35 / 0.45), transparent 60%),
+        oklch(0.18 0.03 260);
+}
+.pg-grid {
+    background-image:
+        linear-gradient(oklch(1 0 0 / 0.04) 1px, transparent 1px),
+        linear-gradient(90deg, oklch(1 0 0 / 0.04) 1px, transparent 1px);
+    background-size: 24px 24px;
+}
+@media (prefers-reduced-motion: reduce) {
+    .pg-sweep, .pg-ping, .pg-shimmer, .pg-blink { animation: none; }
+}

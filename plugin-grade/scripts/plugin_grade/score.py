@@ -259,3 +259,137 @@ def _verdict(metric: str, k1: int, n1: int, k2: int, n2: int) -> dict:
     elif hi < 0:
         verdict = "loss" if up else "gain"
     return {"lo": lo, "hi": hi, "verdict": verdict}
+
+
+# --------------------------------------------------------------------------- one grade per run
+# Lighthouse-style: each area scores 0-100, the overall is their weighted mean over the areas that ran,
+# and bands read like a health check. Discovery and benchmark carry the most weight: they are what a
+# user feels (does Codex open the plugin, does it make the work better).
+GRADE_WEIGHTS = {"listing": 10, "discovery": 35, "recommend": 15, "benchmark": 40}
+GRADE_BANDS = ((90, "excellent"), (75, "good"), (50, "fair"), (0, "poor"))
+LOW_CONFIDENCE_N = 10  # fewer sessions than this behind an area: its score is a rough read
+AREA_OF_FLAG = {"selection": "discovery", "false_trigger": "discovery", "rec_share": "recommend",
+                "score": "benchmark", "lift": "benchmark", "pass_k": "benchmark"}
+
+
+def round_half_up(x: float) -> int:
+    """The page rounds with Math.round (halves up); Python's round() sends halves to the even number."""
+    return int(math.floor(x + 0.5))
+
+
+def _band(value: float | None) -> str | None:
+    if value is None:
+        return None
+    return next(name for floor, name in GRADE_BANDS if value >= floor)
+
+
+def _model_areas(res: dict) -> dict[str, tuple[float, int]]:
+    """Area -> (score, sessions behind it) for one model."""
+    out = {}
+    sel, ft = res.get("selection"), res.get("false_trigger")
+    if sel and sel.get("pct") is not None:
+        if ft and ft.get("pct") is not None:
+            out["discovery"] = (0.7 * sel["pct"] + 0.3 * (100 - ft["pct"]), sel.get("n", 0) + ft.get("n", 0))
+        else:
+            out["discovery"] = (sel["pct"], sel.get("n", 0))
+    rec = res.get("rec_share")
+    if rec and rec.get("pct") is not None:
+        out["recommend"] = (rec["pct"], rec.get("n", 0))
+    sc = res.get("score")
+    if sc and sc.get("mean") is not None:
+        out["benchmark"] = (sc["mean"], sc.get("n", 0))
+    return out
+
+
+def _weighted(scores: dict[str, float]) -> float | None:
+    total = sum(GRADE_WEIGHTS[a] for a in scores)
+    return sum(GRADE_WEIGHTS[a] * v for a, v in scores.items()) / total if total else None
+
+
+def grade(summary: dict) -> dict:
+    """Overall 0-100 score, per-area scores (mean over models), per-model overall, and the metrics below their pass line."""
+    per_model = {m: _model_areas(res) for m, res in summary.get("models", {}).items()}
+    areas: dict[str, dict] = {}
+    for area in ("discovery", "recommend", "benchmark"):
+        got = {m: a[area] for m, a in per_model.items() if area in a}
+        if got:
+            areas[area] = {"score": sum(v for v, _ in got.values()) / len(got),
+                           "n": sum(n for _, n in got.values()),
+                           "by_model": {m: round_half_up(v) for m, (v, _) in got.items()}}
+    lifts = [res["lift"]["mean"] for res in summary.get("models", {}).values() if (res.get("lift") or {}).get("mean") is not None]
+    if lifts and "benchmark" in areas:
+        areas["benchmark"]["lift"] = round_half_up(sum(lifts) / len(lifts))
+    listing = summary.get("listing")
+    if listing and listing.get("score") is not None:
+        areas = {"listing": {"score": float(listing["score"]), "n": listing.get("checks", 0), "static": True}, **areas}
+    overall = _weighted({a: v["score"] for a, v in areas.items()})
+    listing_score = {"listing": areas["listing"]["score"]} if "listing" in areas else {}
+    by_model = {}
+    for m, a in per_model.items():
+        if a:
+            v = _weighted({**listing_score, **{k: s for k, (s, _) in a.items()}})
+            by_model[m] = round_half_up(v)
+    issues = [{"area": AREA_OF_FLAG.get(f, f), "model": m, "metric": f}
+              for m, res in summary.get("models", {}).items() for f in res.get("flags", [])]
+    return {
+        "overall": round_half_up(overall) if overall is not None else None,
+        "band": _band(round_half_up(overall)) if overall is not None else None,
+        "areas": areas,
+        "by_model": by_model,
+        "issues": issues,
+        "low_confidence": any(not v.get("static") and v["n"] < LOW_CONFIDENCE_N for v in areas.values()),
+        "weights": GRADE_WEIGHTS,
+    }
+
+
+# --------------------------------------------------------------------------- the copy that may be uploaded
+PUBLIC_VERSION = 1
+PUBLIC_TEXT_MAX = 500     # one listing finding's why / fix
+PUBLIC_MAX_FINDINGS = 40
+PUBLIC_MAX_ITEMS = 10     # models, judges, rivals
+_PUBLIC_META = ("run_id", "target", "target_version", "target_hash", "models", "judges", "jobs", "rivals",
+                "started", "finished", "stopped", "options")
+_PUBLIC_MODEL = ("errors", "runs", "failed", "selection", "first_pick", "false_trigger", "rec_share", "rec_position",
+                 "score", "score_without", "lift", "pass_k", "tokens", "seconds", "flags")
+
+
+def _short_list(v, n: int = PUBLIC_MAX_ITEMS, chars: int = 100):
+    return [str(x)[:chars] for x in v[:n]] if isinstance(v, list) else v
+
+
+def public_summary(summary: dict) -> dict:
+    """Scores and the grade only. Question and case text, error messages, paths, transcripts and advice (which
+    quotes evidence and carries diffs of the plugin) stay on this computer."""
+    questions: dict[str, dict[str, dict]] = {}
+    for q in summary.get("questions", {}).values():
+        bucket = questions.setdefault(q.get("kind", "select"), {})
+        for m, c in q.get("by_model", {}).items():
+            cell = bucket.setdefault(m, {"k": 0, "n": 0})
+            cell["k"] += c.get("k", 0)
+            cell["n"] += c.get("n", 0)
+    errors: dict[str, int] = {}
+    for e in summary.get("errors", []):
+        errors[e.get("model", "?")] = errors.get(e.get("model", "?"), 0) + 1
+    listing = summary.get("listing")
+    meta = {k: summary.get("meta", {}).get(k) for k in _PUBLIC_META if k in summary.get("meta", {})}
+    for k in ("models", "judges", "rivals"):
+        if k in meta:
+            meta[k] = _short_list(meta[k])
+    for k in ("target", "target_version", "target_hash", "run_id", "started", "finished"):
+        if isinstance(meta.get(k), str):
+            meta[k] = meta[k][:100]
+    findings = [{"id": str(f.get("id", ""))[:60], "field": str(f.get("field") or "")[:100],
+                 "why": str(f.get("why", ""))[:PUBLIC_TEXT_MAX], "fix": str(f.get("fix", ""))[:PUBLIC_TEXT_MAX]}
+                for f in (listing or {}).get("findings", [])[:PUBLIC_MAX_FINDINGS]]
+    return {
+        "version": PUBLIC_VERSION,
+        "meta": meta,
+        "grade": summary.get("grade") or grade(summary),
+        "models": {m: {k: v for k, v in res.items() if k in _PUBLIC_MODEL} for m, res in summary.get("models", {}).items()},
+        "cases": summary.get("cases", {}),
+        "questions": questions,
+        "errors": errors,
+        "judges": summary.get("judges", {}),
+        "listing": {"score": listing.get("score"), "checks": listing.get("checks"), "findings": findings} if listing else None,
+        "advice": None,
+    }

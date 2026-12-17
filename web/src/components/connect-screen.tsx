@@ -21,7 +21,7 @@ export function ConnectScreen({ initial, error, busy, onConnect }: {
   const command = `~/.codex/plugins/cache/plugin-grade/plugin-grade/*/scripts/pgrade serve --root ~/my-plugins${hosted ? ` --origin ${window.location.origin}` : ''}`
   const ready = !!url.trim() && (!useToken || !!token.trim())
   return (
-    <div className="flex min-h-svh items-center justify-center bg-muted/30 p-6">
+    <div className="flex min-h-svh flex-col items-center justify-center gap-4 bg-muted/30 p-6">
       <Card className="w-full max-w-lg">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-xl">
@@ -84,6 +84,11 @@ export function ConnectScreen({ initial, error, busy, onConnect }: {
           </CardFooter>
         </form>
       </Card>
+      {hosted && (
+        <a href="/history" className="text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground">
+          See scans you saved to the cloud
+        </a>
+      )}
     </div>
   )
 }
