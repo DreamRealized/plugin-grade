@@ -212,6 +212,13 @@ def cmd_pr(a) -> int:
     b = bench_mod.load(find_bench(a.bench))
     job = fix_mod.restore(b, a.fix_id)
     try:
+        if a.cmd == "discard":
+            if not a.yes:
+                print(f"Would delete fix {job.id}" + (f" and its branch {job.branch}" if job.branch else "") + ". Add --yes.")
+                return 0
+            job.discard()
+            print(f"discarded {job.id}")
+            return 0
         r = job.apply(a.yes) if a.cmd == "apply" else job.open_pr(a.yes)
     except fix_mod.FixError as e:
         print(f"error: {e}", file=sys.stderr)
@@ -221,6 +228,9 @@ def cmd_pr(a) -> int:
     elif not r["opened"]:
         print(f"Would push {r['branch']} to {r['remote']} and open a pull request into {r['base']}"
               f"{' on ' + r['repo'] if r.get('repo') else ''}: \"{r['title']}\". Add --yes.")
+        if r.get("extra_commits"):
+            print(f"warning: {len(r['extra_commits'])} local commit(s) not on {r['base']} would go out too: "
+                  + "; ".join(r["extra_commits"][:5]))
     else:
         print(r.get("url") or r.get("compare_url") or "pushed")
     return 0
@@ -333,7 +343,8 @@ def main(argv=None) -> int:
     s.add_argument("--model", help="the bench model that writes the fix (default the first)")
     s.add_argument("--yes", action="store_true")
     for name, what in (("pr", "push a ready fix and open a pull request with gh"),
-                       ("apply", "copy a ready fix into a plugin that is not in git")):
+                       ("apply", "copy a ready fix into a plugin that is not in git"),
+                       ("discard", "delete a fix that was not pushed, and its branch")):
         s = sub.add_parser(name, help=what)
         s.add_argument("fix_id")
         s.add_argument("--yes", action="store_true")
@@ -351,7 +362,7 @@ def main(argv=None) -> int:
     try:
         return {"doctor": cmd_doctor, "inspect": cmd_inspect, "validate": cmd_validate, "lint": cmd_lint, "estimate": cmd_estimate,
                 "run": cmd_run, "report": cmd_report, "evidence": cmd_evidence, "compare": cmd_compare,
-                "runs": cmd_runs, "mcp": cmd_mcp, "serve": cmd_serve, "fix": cmd_fix, "pr": cmd_pr, "apply": cmd_pr,
+                "runs": cmd_runs, "mcp": cmd_mcp, "serve": cmd_serve, "fix": cmd_fix, "pr": cmd_pr, "apply": cmd_pr, "discard": cmd_pr,
                 "fixes": cmd_fixes}[a.cmd](a)
     except (bench_mod.BenchError, plugin_mod.PluginError, CodexError, FileNotFoundError, fix_mod.FixError) as e:
         print(f"error: {e}", file=sys.stderr)

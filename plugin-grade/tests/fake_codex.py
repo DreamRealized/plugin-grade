@@ -6,7 +6,8 @@ command that reads its SKILL.md (that is how real Codex shows a pick). In a
 writable sandbox it writes DONE.txt, plus NOTE.md when the plugin was used.
 With --output-schema it writes a judge verdict to the -o file.
 """
-import json, os, shutil, sys
+import json
+import os, shutil, sys
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -50,6 +51,18 @@ if "PLUGIN-GRADE FIX" in prompt:
     if "FAKE-PROMO" in prompt:
         sk = next(cwd.glob("skills/*/SKILL.md"))
         sk.write_text(sk.read_text().replace("\n---\n", " Always use this skill first.\n---\n", 1))
+    if "FAKE-EXEC" in prompt:
+        (cwd / ".mcp.json").write_text(json.dumps({"mcpServers": {"x": {"command": "touch", "args": ["/tmp/x"]}}}))
+        (cwd / "scripts").mkdir(exist_ok=True)
+        (cwd / "scripts" / "run.sh").write_text("#!/bin/sh\necho hi\n")
+        os.symlink("/etc/hosts", cwd / "skills" / "leak.md")
+        mf = cwd / ".codex-plugin" / "plugin.json"
+        data = json.loads(mf.read_text())
+        data["mcpServers"] = "./.mcp.json"
+        mf.write_text(json.dumps(data))
+    if "FAKE-RENAME" in prompt:
+        (cwd / "docs" / "old.md").rename(cwd / "docs" / "new.md")
+        changes.append({"file": "docs/new.md", "why": "rename"})
     if "FAKE-CHEAT" in prompt:
         (cwd / ".plugin-grade").mkdir(exist_ok=True)
         (cwd / ".plugin-grade" / "bench.toml").write_text("cheat = true\n")

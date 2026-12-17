@@ -1,19 +1,25 @@
 """Quick fix: change a plugin on its own branch, check the change on questions the fixer never saw, open a PR.
 
 Steps, all on the user's machine with their own Codex login and git credentials:
-1. prepare  a git worktree on a new branch (or a private copy when the plugin is not in git)
-2. fixing   Codex edits the plugin there, following skills/grade-fix/SKILL.md and a brief built from
-            the scan. The brief holds training questions only: held-out questions are never shown.
-3. checking edits outside the plugin folder or inside .plugin-grade are reverted; reading the bench is flagged
-4. verifying the same scan runs on the original and on the fixed plugin, on held-out questions, and the change
-            gets a 95% interval (listing fixes are checked by the listing rules, with no Codex runs)
-5. ready    the change is committed on the branch; open_pr pushes it and opens a pull request on confirm
+1. prepare  two plain copies of the plugin as committed (no .git), outside the plugin folder: `base` stays as
+            shipped, `edit` is where Codex works. The user's checkout and repository are never touched.
+2. fixing   Codex edits `edit`, following skills/grade-fix/SKILL.md and a brief built from the scan. The brief
+            holds training questions only: held-out questions are never shown.
+3. checking only text edits survive: Markdown/text files, and plugin.json fields that run nothing. New or changed
+            MCP/app/hook config, scripts, exec bits, symlinks and anything under .git/.plugin-grade are reverted.
+4. verifying the same scan runs on `base` and on `edit`, on held-out questions, and the change gets a 95% interval
+            (listing fixes are checked by the listing rules, with no Codex runs)
+5. ready    plugin-grade writes the commit itself with git plumbing (no hooks, no checkout) on a new branch;
+            open_pr pushes it and opens a pull request on confirm. Not in git: apply_fix copies the files back.
 """
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
+import stat
+import tarfile
 import secrets
 import shutil
 import subprocess
@@ -31,6 +37,7 @@ from .codexenv import AuthBridge, Home, feature_names, isolation_flags, kill_all
 from .runner import Options, Runner, plan
 
 AREAS = ("listing", "discovery", "recommend", "benchmark")
+RUNNING = ("preparing", "fixing", "checking", "verifying")
 ONLY = {"discovery": {"geo"}, "recommend": {"rec"}, "benchmark": {"bench"}}
 METRICS = {"discovery": ("selection", "false_trigger"), "recommend": ("rec_share", "first_pick"),
            "benchmark": ("pass_k", "score")}
@@ -50,6 +57,11 @@ SCHEMA = {
     },
 }
 PEEK = re.compile(r"\.plugin-grade|bench\.toml|results\.jsonl|summary\.json")
+TEXT = {".md", ".markdown", ".txt"}
+NEVER = {".git", ".plugin-grade", "node_modules"}
+RUNS_CODE = ("mcpServers", "apps", "hooks")  # manifest fields that start or point at code
+MAX_FILE = 256_000
+SAFE_GIT = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 
 
 class FixError(Exception):
@@ -57,9 +69,12 @@ class FixError(Exception):
 
 
 # --------------------------------------------------------------------------- git, as the user
-def git(cwd: Path, *args: str, check: bool = True, timeout: int = 120) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}  # fail instead of waiting for a password nobody sees
-    r = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+def git(cwd: Path, *args: str, check: bool = True, timeout: int = 120, env: dict | None = None,
+        safe: bool = True) -> subprocess.CompletedProcess:
+    """git as the user. safe: no hooks and no fsmonitor, for everything plugin-grade does on its own."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})}  # fail instead of waiting for a password
+    r = subprocess.run(["git", *(SAFE_GIT if safe else ()), *args], cwd=cwd, env=env, capture_output=True, text=True,
+                       timeout=timeout)
     if check and r.returncode != 0:
         raise FixError(f"git {' '.join(args[:3])} failed: {(r.stderr or r.stdout).strip()[-400:]}")
     return r
@@ -75,6 +90,43 @@ def repo_of(root: Path) -> tuple[Path | None, Path]:
 
 def _under(rel: Path, path: str) -> bool:
     return str(rel) == "." or path == str(rel) or path.startswith(str(rel) + "/")
+
+
+def state_dir() -> Path:
+    return Path(os.environ.get("PGRADE_STATE_DIR") or Path.home() / ".plugin-grade")
+
+
+def _snapshot(root: Path) -> dict[str, tuple]:
+    """Every file under root (not following links): kind, executable, content hash, size."""
+    out: dict[str, tuple] = {}
+    if not root.is_dir():
+        return out
+    for dirpath, dirs, files in os.walk(root, followlinks=False):
+        d = Path(dirpath)
+        for name in files + [x for x in dirs if (d / x).is_symlink()]:
+            p = d / name
+            rel = str(p.relative_to(root))
+            st = p.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                out[rel] = ("link", False, os.readlink(p), 0)
+            elif stat.S_ISREG(st.st_mode):
+                import hashlib
+                out[rel] = ("file", bool(st.st_mode & 0o111), hashlib.sha256(p.read_bytes()).hexdigest(), st.st_size)
+            else:
+                out[rel] = ("special", False, "", 0)
+    return out
+
+
+def _lines(p: Path) -> list[str]:
+    try:
+        return p.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def _public(note: str) -> str:
+    """A note fit for a public pull request: no local paths."""
+    return re.sub(r"(?:~|/(?:Users|home|private|tmp|var)/)[^\s)'\"]*", "<local path>", note)
 
 
 def uncommitted(top: Path, rel: Path) -> list[str]:
@@ -203,8 +255,10 @@ class FixJob:
         self.plugin_root = Path(bench.plugin).resolve()
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         self.id = f"{stamp}-{area}-{secrets.token_hex(2)}"
-        self.dir = bench.root / "fixes" / self.id
+        self.dir = bench.root / "fixes" / self.id  # fix.json, logs, prompt: next to the bench
+        self.work = state_dir().resolve() / "fixes" / self.id  # the copies Codex sees: away from the bench and repo
         self.top, self.rel = repo_of(self.plugin_root)
+        self.base_commit: str | None = None
         self.mode = "git" if self.top else "copy"
         self.branch = f"plugin-grade/fix-{area}-{stamp}" if self.mode == "git" else None
         self.base_branch = None
@@ -214,8 +268,12 @@ class FixJob:
                                "commit or stash them first, so the fix starts from a known version")
             b = git(self.top, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
             self.base_branch = b if b != "HEAD" else None
-        self.tree = self.dir / "tree"
-        self.plugin_tree = self.tree / self.rel if self.mode == "git" else self.tree
+            self.base_commit = git(self.top, "rev-parse", "HEAD").stdout.strip()
+        self.base_tree = self.work / "base"
+        self.plugin_tree = self.work / "edit"
+        self.changes: list[dict] = []  # {"path": plugin-relative, "kind": added|modified|removed}
+        self.diff = ""
+        self.stats: list[dict] = []
         self.state = "preparing"
         self.error: str | None = None
         self.notes: list[str] = []
@@ -289,12 +347,12 @@ class FixJob:
             files = self._guard()
             if not files:
                 self.add_log("no change: " + (self.result.get("no_change_reason") or "the fixer changed nothing"))
-                self._cleanup_branch()
+                self._cleanup()
                 self.state = "no_change"
                 return
             new = self._new_promo()
             if new:
-                self._cleanup_branch()
+                self._cleanup()
                 self.state = "rejected"
                 self.error = (f"the fix added promotional wording ({', '.join(new)}), which OpenAI's plugin rules ban; "
                               "nothing was committed")
@@ -306,11 +364,12 @@ class FixJob:
             self.state = "ready"
             self.add_log(f"ready: {self.verdict}")
         except Exception as e:
-            self.state = "stopped" if self.stopping.is_set() else "error"
             self.error = str(e) if isinstance(e, FixError) else f"{type(e).__name__}: {e}"
             self.add_log("error: " + self.error)
             if not isinstance(e, FixError):
                 self.add_log(traceback.format_exc(limit=5))
+            self._cleanup()  # regression (review): failed fixes left copies (and branches) behind
+            self.state = "stopped" if self.stopping.is_set() else "error"
         finally:
             self.save()
 
@@ -320,16 +379,31 @@ class FixJob:
         self.save()
 
     def _prepare(self) -> None:
+        if self.stopping.is_set():
+            raise FixError("stopped")
+        shutil.rmtree(self.work, ignore_errors=True)
+        self.work.mkdir(parents=True)
         if self.mode == "git":
-            git(self.top, "worktree", "add", "-q", "-b", self.branch, str(self.tree), "HEAD")
-            self.add_log(f"branch {self.branch} from {self.base_branch or 'HEAD'} in a separate worktree")
+            # The plugin as committed at the base commit, from git's object store: no worktree, no checkout, no hooks.
+            arc = self.work / "base.tar"
+            with open(arc, "wb") as f:
+                r = subprocess.run(["git", *SAFE_GIT, "archive", "--format=tar", self.base_commit, "--", str(self.rel)],
+                                   cwd=self.top, stdout=f, stderr=subprocess.PIPE, timeout=120)
+            if r.returncode != 0:
+                raise FixError("git archive failed: " + r.stderr.decode(errors="replace").strip()[-300:])
+            src = self.work / "src"
+            with tarfile.open(arc) as t:
+                t.extractall(src, filter="data")
+            arc.unlink()
+            (src / self.rel).rename(self.base_tree)
+            shutil.rmtree(src, ignore_errors=True)
+            self.add_log(f"copied the plugin as committed ({self.base_commit[:7]} on {self.base_branch or 'a detached HEAD'})")
         else:
-            shutil.copytree(self.plugin_root, self.tree, ignore=shutil.ignore_patterns(".git", ".plugin-grade", "node_modules"))
-            from .runner import _git
-            _git(self.tree, "init", "-q", check=True)
-            _git(self.tree, "add", "-A", check=True)
-            _git(self.tree, "commit", "-q", "-m", "as shipped", check=True)
+            shutil.copytree(self.plugin_root, self.base_tree, symlinks=True, ignore=shutil.ignore_patterns(*NEVER))
             self.add_log("the plugin is not in git: working on a private copy")
+        for d in list(self.base_tree.rglob(".plugin-grade")):
+            shutil.rmtree(d, ignore_errors=True)  # a committed bench must not reach the fixer
+        shutil.copytree(self.base_tree, self.plugin_tree, symlinks=True)
 
     def _fix(self) -> None:
         plugin = plugin_mod.load(self.plugin_tree)
@@ -340,7 +414,9 @@ class FixJob:
         auth = AuthBridge()
         for n in auth.preflight():
             self.add_log("note: " + n)
-        home = Home(self.dir / "home", self.codex, [], self.bench.providers, auth)
+        home = Home(self.work / "home", self.codex, [], self.bench.providers, auth)
+        if self.stopping.is_set():  # regression (review): allow_new_sessions() undid a stop pressed while preparing
+            raise FixError("stopped")
         allow_new_sessions()
         try:
             flags = isolation_flags(feature_names(self.codex))
@@ -365,35 +441,103 @@ class FixJob:
                 item = json.loads(line).get("item") or {}
             except ValueError:
                 continue
-            if item.get("type") == "command_execution" and PEEK.search(item.get("command", "")):
+            cmd = item.get("command", "") if item.get("type") == "command_execution" else ""
+            if cmd and (PEEK.search(cmd) or str(self.plugin_root) in cmd or str(self.bench.root) in cmd):
                 self.peeked = True
-                self.notes.append(f"the fixer read scan files ({_snip(item['command'], 120)}); the check may be optimistic")
+                self.notes.append("the fixer looked at the plugin's scan files or its original folder; the check may be optimistic")
+                self.add_log(f"note: fixer command: {_snip(cmd, 160)}")
 
     def _guard(self) -> list[str]:
-        """Keep only edits inside the plugin folder, outside .plugin-grade. Returns the changed paths."""
-        st = git(self.tree, "status", "--porcelain", "--untracked-files=all", "-z").stdout
-        entries = [e for e in st.split("\0") if e]
-        keep = []
-        rel = self.rel if self.mode == "git" else Path(".")
-        for e in entries:
-            code, path = e[:2], e[3:]
-            bad = None
-            if not _under(rel, path):
-                bad = "outside the plugin folder"
-            elif "/.plugin-grade/" in f"/{path}" or path.startswith(".plugin-grade"):
-                bad = "inside .plugin-grade (the bench and scans)"
-            if bad:
-                self.notes.append(f"reverted {path}: {bad}")
-                if code == "??":
-                    p = self.tree / path
-                    shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
-                else:
-                    git(self.tree, "checkout", "HEAD", "--", path)
+        """Keep only text edits; put everything else back as shipped. Returns the changed plugin paths."""
+        manifest = self._manifest_rel()
+        base, edit = _snapshot(self.base_tree), _snapshot(self.plugin_tree)
+        keep: list[dict] = []
+        for path in sorted(set(base) | set(edit)):
+            b, e = base.get(path), edit.get(path)
+            if b == e:
+                continue
+            kind = "added" if b is None else "removed" if e is None else "modified"
+            why = self._refuse(path, b, e, manifest)
+            if why:
+                self.notes.append(f"reverted {path}: {why}")
+                self._restore(path, b)
             else:
-                keep.append(path)
+                keep.append({"path": path, "kind": kind})
+        # directories the fixer made and left empty after the reverts
+        for d in sorted((p for p in self.plugin_tree.rglob("*") if p.is_dir() and not p.is_symlink()), reverse=True):
+            if not any(d.iterdir()) and not (self.base_tree / d.relative_to(self.plugin_tree)).is_dir():
+                d.rmdir()
         for line in self.notes:
             self.add_log("note: " + line)
-        return keep
+        self.changes = keep
+        self.diff, self.stats = self._diff()
+        return [c["path"] for c in keep]
+
+    def _manifest_rel(self) -> str | None:
+        try:
+            mp = plugin_mod.load(self.base_tree).manifest_path
+        except plugin_mod.PluginError:
+            return None
+        return str(mp.resolve().relative_to(self.base_tree.resolve())) if mp else None
+
+    def _refuse(self, path: str, b: tuple | None, e: tuple | None, manifest: str | None) -> str | None:
+        parts = Path(path).parts
+        if any(x in NEVER for x in parts):
+            return "inside .git, .plugin-grade or node_modules"
+        for t in (b, e):
+            if t and t[0] != "file":
+                return "a symlink or special file"
+        if b and e and b[1] != e[1]:
+            return "changed whether it runs (file mode)"
+        if e and e[1]:
+            return "an executable file"
+        if e and e[3] > MAX_FILE:
+            return f"over {MAX_FILE // 1000} kB"
+        if path == manifest:
+            if e is None:
+                return "the manifest cannot be removed"
+            try:
+                before = json.loads((self.base_tree / path).read_text()) if b else {}
+                after = json.loads((self.plugin_tree / path).read_text())
+            except ValueError:
+                return "not valid JSON any more"
+            if not isinstance(after, dict) or any(before.get(k) != after.get(k) for k in RUNS_CODE):
+                return f"changes {', '.join(RUNS_CODE)}: Quick fix does not change what runs"
+            return None
+        if Path(path).suffix.lower() not in TEXT:
+            return "not a text file (Quick fix edits Markdown/text and the manifest's wording only)"
+        return None
+
+    def _restore(self, path: str, b: tuple | None) -> None:
+        dst = self.plugin_tree / path
+        if dst.is_symlink() or dst.is_file():
+            dst.unlink()
+        elif dst.is_dir():
+            shutil.rmtree(dst)
+        if b is not None:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            src = self.base_tree / path
+            if src.is_symlink():
+                os.symlink(os.readlink(src), dst)
+            else:
+                shutil.copy2(src, dst)
+
+    def _repo_path(self, path: str) -> str:
+        return str(self.rel / path) if self.mode == "git" and str(self.rel) != "." else path
+
+    def _diff(self) -> tuple[str, list[dict]]:
+        out, stats = [], []
+        for c in self.changes:
+            path, rp = c["path"], self._repo_path(c["path"])
+            a = _lines(self.base_tree / path) if c["kind"] != "added" else []
+            b = _lines(self.plugin_tree / path) if c["kind"] != "removed" else []
+            body = list(difflib.unified_diff(a, b, f"a/{rp}" if a else "/dev/null", f"b/{rp}" if b else "/dev/null", lineterm=""))
+            out.append(f"diff --git a/{rp} b/{rp}\n" + "\n".join(body))
+            stats.append({"file": rp, "added": sum(1 for l in body if l.startswith("+") and not l.startswith("+++")),
+                          "removed": sum(1 for l in body if l.startswith("-") and not l.startswith("---"))})
+        text = "\n".join(out) + ("\n" if out else "")
+        (self.dir / "fix.diff").write_text(text)
+        return text[:DIFF_CAP], stats
 
     def _new_promo(self) -> list[str]:
         def phrases(root: Path) -> set[str]:
@@ -402,11 +546,11 @@ class FixJob:
             if p.manifest_path:
                 texts.append(p.manifest_path.read_text())
             return {w for t in texts for w in lint_mod.promo_phrases(t)}
-        return sorted(phrases(self.plugin_tree) - phrases(self.plugin_root))
+        return sorted(phrases(self.plugin_tree) - phrases(self.base_tree))
 
     def _verify(self) -> None:
         if self.area == "listing":
-            before = lint_mod.check(plugin_mod.load(self.plugin_root))
+            before = lint_mod.check(plugin_mod.load(self.base_tree))
             after = lint_mod.check(plugin_mod.load(self.plugin_tree))
             self.check = {"split": "listing rules", "before": before["score"], "after": after["score"],
                           "fixed": sorted({f["id"] for f in before["findings"]} - {f["id"] for f in after["findings"]}),
@@ -418,7 +562,8 @@ class FixJob:
         sums = {}
         self.verify_total = 2 * len(plan(self.bench, opts))
         self.verify_offset = 0
-        for arm, plugin in (("before", None), ("after", self.plugin_tree)):
+        # regression (review): "before" ran on the live checkout, which may have changed since the fix started
+        for arm, plugin in (("before", self.base_tree), ("after", self.plugin_tree)):
             if self.stopping.is_set():
                 raise FixError("stopped")
             o = Options(only=opts.only, split=opts.split, cases=opts.cases, plugin=plugin, tag=f"fix-{arm}-{self.id[-4:]}")
@@ -450,17 +595,28 @@ class FixJob:
             self.notes.append("treat this gain with care: the fixer opened scan files")
 
     def _commit(self) -> None:
+        if self.mode != "git":
+            self.add_log("ready to apply to your plugin (it is not in git)")
+            return
         title = (self.result.get("title") or f"improve {self.area}").strip()[:70]
         name = plugin_mod.load(self.plugin_tree).name
         msg = f"fix({name}): {title}\n\n{self.result.get('summary', '').strip()}\n\n{self.check_text()}\n"
-        git(self.tree, "add", "-A", "--", "." if self.mode == "copy" else str(self.rel))
-        if self.mode == "git":
-            git(self.tree, "commit", "-q", "-m", msg)
-        else:
-            from .runner import _git
-            _git(self.tree, "commit", "-q", "-m", msg, check=True)
-        self.commit = git(self.tree, "rev-parse", "HEAD").stdout.strip()
-        self.add_log(f"committed {self.commit[:7]}" + (f" on {self.branch}" if self.branch else ""))
+        # Written with plumbing into a private index: no checkout, no hooks, the user's index and files untouched.
+        env = {"GIT_INDEX_FILE": str(self.work / "index")}
+        git(self.top, "read-tree", self.base_commit, env=env)
+        for c in self.changes:
+            rp = self._repo_path(c["path"])
+            if c["kind"] == "removed":
+                git(self.top, "update-index", "--force-remove", "--", rp, env=env)
+                continue
+            blob = git(self.top, "hash-object", "-w", "--no-filters", "--", str(self.plugin_tree / c["path"])).stdout.strip()
+            git(self.top, "update-index", "--add", "--cacheinfo", f"100644,{blob},{rp}", env=env)
+        tree = git(self.top, "write-tree", env=env).stdout.strip()
+        msg_file = self.work / "commit-msg.txt"
+        msg_file.write_text(msg)
+        self.commit = git(self.top, "commit-tree", tree, "-p", self.base_commit, "-F", str(msg_file)).stdout.strip()
+        git(self.top, "branch", self.branch, self.commit)
+        self.add_log(f"committed {self.commit[:7]} on {self.branch} (your checkout is untouched)")
 
     def check_text(self) -> str:
         c = self.check
@@ -477,9 +633,9 @@ class FixJob:
             lines.append(f"Runs: {c['before_run']} -> {c['after_run']}")
         return "\n".join(lines)
 
-    def _cleanup_branch(self) -> None:
-        if self.mode == "git":
-            git(self.top, "worktree", "remove", "--force", str(self.tree), check=False)
+    def _cleanup(self, branch: bool = False) -> None:
+        shutil.rmtree(self.work, ignore_errors=True)
+        if branch and self.mode == "git" and self.commit:
             git(self.top, "branch", "-D", self.branch, check=False)
 
     # -- after: PR, apply, discard -------------------------------------------
@@ -492,11 +648,17 @@ class FixJob:
         url = r.stdout.strip()
         repo = os.environ.get("PGRADE_GH_REPO") or github_repo(url)
         base = self.base_branch or "main"
-        return {"can_open": True, "remote": url, "repo": repo, "base": base, "branch": self.branch, "gh": bool(find_gh())}
+        # regression (review): local commits not on origin went into the PR without being shown
+        extra: list[str] = []
+        if self.base_commit and git(self.top, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{base}", check=False).returncode == 0:
+            extra = git(self.top, "log", "--format=%s", "-n", "21", f"refs/remotes/origin/{base}..{self.base_commit}",
+                        check=False).stdout.splitlines()
+        return {"can_open": True, "remote": url, "repo": repo, "base": base, "branch": self.branch, "gh": bool(find_gh()),
+                "extra_commits": extra}
 
     def pr_body(self) -> str:
         changes = "\n".join(f"- `{c['file']}`: {c['why']}" for c in self.result.get("changes", [])) or "- see the diff"
-        notes = "\n".join(f"- {n}" for n in self.notes)
+        notes = "\n".join(f"- {_public(n)}" for n in self.notes)
         return (f"{self.result.get('summary', '').strip()}\n\n## Changes\n\n{changes}\n\n## How it was checked\n\n"
                 f"{self.check_text()}\n" + (f"\n## Notes\n\n{notes}\n" if notes else "")
                 + "\nMade with [plugin-grade](https://plugin-grade.vercel.app) Quick fix.\n")
@@ -509,10 +671,11 @@ class FixJob:
             raise FixError(info["why"])
         title = f"fix({plugin_mod.load(self.plugin_tree).name}): {(self.result.get('title') or self.area).strip()[:70]}"
         if not confirm:
-            return {"opened": False, "title": title, **info}
+            return {"opened": False, "title": title, "body": self.pr_body(), **info}
         if self.pr.get("url") or self.pr.get("pushed"):
             return {"opened": True, **self.pr}
-        git(self.top, "push", "-u", "origin", f"{self.branch}:{self.branch}", timeout=180)
+        # The user's own push, so their pre-push hooks and credentials apply as usual.
+        git(self.top, "push", "-u", "origin", f"refs/heads/{self.branch}:refs/heads/{self.branch}", timeout=180, safe=False)
         self.pr = {"pushed": True, "url": None, "compare_url": None, "repo": info["repo"], "branch": self.branch}
         if info["repo"] and info["base"]:
             self.pr["compare_url"] = f"https://github.com/{info['repo']}/compare/{info['base']}...{self.branch}?expand=1"
@@ -537,18 +700,21 @@ class FixJob:
             raise FixError(f"the fix is {self.state}; only a ready fix can be applied")
         if self.mode == "git":
             raise FixError(f"the fix is on branch {self.branch}; merge it or open a pull request")
-        files = [l.split("\t", 1)[1] for l in git(self.tree, "diff", "--name-status", "HEAD~1", "HEAD").stdout.splitlines()]
+        files = [c["path"] for c in self.changes]
         if not confirm:
             return {"applied": False, "files": files}
-        for f in files:
-            src, dst = self.tree / f, self.plugin_root / f
-            if src.exists():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-            else:
+        if not self.plugin_tree.is_dir():
+            raise FixError("the fixed copy is gone; run the fix again")
+        for c in self.changes:  # every path passed _guard: regular text files inside the plugin
+            src, dst = self.plugin_tree / c["path"], self.plugin_root / c["path"]
+            if c["kind"] == "removed":
                 dst.unlink(missing_ok=True)
+            else:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dst)
         self.state = "applied"
         self.add_log(f"applied {len(files)} files to {self.plugin_root}")
+        self._cleanup()
         self.save()
         return {"applied": True, "files": files}
 
@@ -557,7 +723,7 @@ class FixJob:
             raise FixError("stop the fix first")
         if self.pr.get("pushed"):
             raise FixError("this fix was pushed; close the pull request on GitHub instead")
-        self._cleanup_branch()
+        self._cleanup(branch=True)
         shutil.rmtree(self.dir, ignore_errors=True)
         self.state = "discarded"
         return {"discarded": True}
@@ -570,21 +736,8 @@ class FixJob:
 
     # -- what the page shows ---------------------------------------------------
     def files(self) -> tuple[str, list[dict]]:
-        """The committed change. Read-only: it never touches the index while the job works in the tree."""
-        commit = self.commit
-        if not commit or not self.tree.exists():
-            return "", []
-        rng = [f"{commit}~1", commit]
-        try:
-            diff = git(self.tree, "diff", "--no-color", *rng, check=False).stdout
-            numstat = git(self.tree, "diff", "--numstat", *rng, check=False).stdout
-        except (OSError, subprocess.SubprocessError):  # discarded meanwhile
-            return "", []
-        stats = []
-        for line in numstat.splitlines():
-            a, d, f = line.split("\t", 2)
-            stats.append({"file": f, "added": int(a) if a.isdigit() else 0, "removed": int(d) if d.isdigit() else 0})
-        return diff[:DIFF_CAP], stats
+        """The checked change (set once, after the guard)."""
+        return self.diff, self.stats
 
     def status(self, since: int = 0) -> dict:
         state = self.state  # one reading: the job moves on while this builds
@@ -609,9 +762,10 @@ class FixJob:
         if self.state == "discarded" or not self.dir.exists():
             return
         keep = {k: getattr(self, k) for k in ("id", "area", "state", "error", "mode", "branch", "base_branch", "notes",
-                                              "result", "check", "verdict", "peeked", "commit", "pr", "created", "note")}
+                                              "result", "check", "verdict", "peeked", "commit", "pr", "created", "note",
+                                              "base_commit", "changes", "stats")}
         keep["base_run"] = self.base_run.name
-        keep["plugin_tree"] = str(self.plugin_tree)
+        keep["work"] = str(self.work)
         (self.dir / "fix.json").write_text(json.dumps(keep, indent=2))
 
 
@@ -631,13 +785,22 @@ def restore(bench: bench_mod.Bench, fix_id: str) -> FixJob:
     job.id, job.dir = fix_id, d
     job.top, job.rel = repo_of(job.plugin_root)
     job.mode, job.branch, job.base_branch = data["mode"], data["branch"], data["base_branch"]
-    job.tree = d / "tree"
-    job.plugin_tree = Path(data["plugin_tree"])
-    for k in ("state", "error", "notes", "result", "check", "verdict", "peeked", "commit", "pr", "created"):
+    job.work = Path(data.get("work") or state_dir() / "fixes" / fix_id)
+    job.base_tree, job.plugin_tree = job.work / "base", job.work / "edit"
+    for k in ("state", "error", "notes", "result", "check", "verdict", "peeked", "commit", "pr", "created", "base_commit"):
         setattr(job, k, data.get(k))
+    job.changes, job.stats = data.get("changes") or [], data.get("stats") or []
+    try:
+        job.diff = (d / "fix.diff").read_text()[:DIFF_CAP]
+    except OSError:
+        job.diff = ""
     job.log, job.log_base, job.lock, job.runner = [], 0, threading.Lock(), None
     job.stopping = threading.Event()
     job.model = bench.models[0]
+    job.verify_total = job.verify_offset = 0
+    job.thread = threading.Thread(target=lambda: None)  # never started: nothing runs for a restored fix
+    if job.state in RUNNING:  # the process that ran it is gone
+        job.state, job.error = "error", "interrupted: plugin-grade stopped while this fix ran"
     return job
 
 
@@ -652,8 +815,8 @@ def listed(bench: bench_mod.Bench) -> list[dict]:
 
 
 class FixManager:
-    def __init__(self, busy=lambda: None):
-        self.lock = threading.RLock()
+    def __init__(self, busy=lambda: None, lock: threading.RLock | None = None):
+        self.lock = lock or threading.RLock()
         self.fixes: dict[str, FixJob] = {}
         self.busy = busy  # another job (a scan) holding Codex; one heavy job at a time
 
@@ -670,6 +833,11 @@ class FixManager:
             self.fixes[job.id] = job
             job.start()
             return job
+
+    def adopt(self, job: FixJob) -> FixJob:
+        """A finished fix read back from disk, kept from now on like one started here."""
+        with self.lock:
+            return self.fixes.setdefault(job.id, job)
 
     def get(self, fix_id: str) -> FixJob:
         with self.lock:

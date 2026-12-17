@@ -49,7 +49,8 @@ class FixBase(unittest.TestCase):
         user_home = self.dir / "user-codex"
         user_home.mkdir()
         (user_home / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "last_refresh": "2026-12-09T00:00:00Z"}))
-        self._env = {"PGRADE_CODEX": FAKE, "PGRADE_USER_CODEX_HOME": str(user_home), "GIT_CONFIG_GLOBAL": os.devnull}
+        self._env = {"PGRADE_CODEX": FAKE, "PGRADE_USER_CODEX_HOME": str(user_home), "GIT_CONFIG_GLOBAL": os.devnull,
+                     "PGRADE_STATE_DIR": str(self.dir / "state")}
         self._old = {k: os.environ.get(k) for k in self._env}
         os.environ.update(self._env)
         self.qs = questions(2, self.holdout)
@@ -171,6 +172,54 @@ class DiscoveryFix(FixBase):
         self.assertTrue(s["peeked"])
         self.assertEqual((self.plugin / ".plugin-grade" / "bench.toml").read_text().count("cheat"), 0)
 
+    # regression (review): the fixer edited a git worktree, so its files could hold hooks or configs that the
+    # commit then ran as the user, outside the sandbox
+    def test_fixer_edits_a_plain_copy_and_no_git_hook_runs(self):
+        marker = self.dir / "HOOK-RAN"
+        for hook in ("pre-commit", "commit-msg", "post-commit", "post-checkout", "reference-transaction"):
+            h = self.repo / ".git" / "hooks" / hook
+            h.write_text(f"#!/bin/sh\ntouch {marker}\n")
+            h.chmod(0o755)
+        self.scan()
+        s = self.fix("discovery")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.assertFalse(marker.exists(), "a git hook ran")
+        job = self.server.fixes.get(s["id"])
+        edit = job.plugin_tree.resolve()
+        self.assertFalse(self.repo.resolve() in edit.parents, edit)  # outside the user's repository and bench
+        self.assertFalse(any((d / ".git").exists() for d in [edit, *edit.parents][:4]))
+        self.assertIn(s["branch"], git(self.repo, "branch", "--list", "plugin-grade/*"))
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")  # the user's checkout is untouched
+
+    # regression (review): new MCP servers, scripts, exec bits or symlinks would run or leak during the check
+    def test_only_text_edits_survive(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-EXEC")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        files = [f["file"] for f in s["files"]]
+        self.assertEqual(files, ["plugins/widgets/skills/make-widget/SKILL.md"], files)
+        notes = " ".join(s["notes"])
+        for bad in (".mcp.json", "scripts/run.sh", "leak.md", "plugin.json"):
+            self.assertIn(bad, notes)
+        show = git(self.repo, "show", "--stat", s["branch"])
+        self.assertNotIn(".mcp.json", show)
+
+    # regression (review): the server forgot every fix when it restarted, so a ready fix could not be opened,
+    # reviewed or discarded from the page any more
+    def test_a_ready_fix_survives_a_server_restart(self):
+        self.scan()
+        s = self.fix("discovery")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.server.fixes.stop_all()
+        self.server = mcp_server.Server(roots=[self.dir])
+        self.assertIn(s["id"], [f["id"] for f in self.call("list_fixes", path=str(self.plugin))["fixes"]])
+        again = self.call("fix_status", fix_id=s["id"], path=str(self.plugin))
+        self.assertEqual(again["state"], "ready")
+        self.assertEqual([f["file"] for f in again["files"]], [f["file"] for f in s["files"]])
+        self.assertIn("+", again["diff"])
+        self.call("discard_fix", fix_id=s["id"], path=str(self.plugin))
+        self.assertEqual(git(self.repo, "branch", "--list", "plugin-grade/*"), "")
+
     def test_promotional_wording_is_refused(self):
         self.scan()
         s = self.fix("discovery", note="FAKE-PROMO")
@@ -183,6 +232,7 @@ class DiscoveryFix(FixBase):
         s = self.fix("discovery", note="FAKE-NO-CHANGE")
         self.assertEqual(s["state"], "no_change")
         self.assertIn("nothing the evidence blames", s["summary"])
+        self.assertFalse(self.server.fixes.get(s["id"]).work.exists())  # its copies are cleaned up
         self.assertEqual(git(self.repo, "branch", "--list", "plugin-grade/*"), "")
 
     def test_refuses_uncommitted_changes_in_the_plugin(self):
@@ -250,6 +300,17 @@ class PullRequest(FixBase):
         self.assertIn("--base main", args)
         self.assertEqual(self.call("fix_status", fix_id=s["id"])["pr"]["url"], done["url"])
 
+    # regression (review): local commits not on origin were pushed with the fix without being shown
+    def test_preview_lists_local_commits_that_would_go_with_it(self):
+        (self.repo / "LOCAL.txt").write_text("local\n")
+        git(self.repo, "add", "LOCAL.txt")
+        git(self.repo, "commit", "-q", "-m", "local only work")
+        self.scan()
+        s = self.fix("discovery")
+        preview = self.call("open_pr", fix_id=s["id"])
+        self.assertEqual(preview["extra_commits"], ["local only work"])
+        self.assertIn("Made with [plugin-grade]", preview["body"])
+
     def test_without_gh_it_pushes_and_returns_a_compare_link(self):
         os.environ["PGRADE_GH"] = str(self.dir / "no-such-gh")
         self.scan()
@@ -289,7 +350,7 @@ class NotGit(unittest.TestCase):
         user_home = self.dir / "user-codex"
         user_home.mkdir()
         (user_home / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "last_refresh": "2026-12-09T00:00:00Z"}))
-        os.environ.update({"PGRADE_CODEX": FAKE, "PGRADE_USER_CODEX_HOME": str(user_home)})
+        os.environ.update({"PGRADE_CODEX": FAKE, "PGRADE_USER_CODEX_HOME": str(user_home), "PGRADE_STATE_DIR": str(self.dir / "state")})
         bt = self.plugin / ".plugin-grade" / "bench.toml"
         bt.parent.mkdir()
         bt.write_text('plugin = ".."\nmodels = ["m"]\ntrials = 1\n[geo]\nquestions = ["make a widget"]\n')
@@ -313,6 +374,17 @@ class NotGit(unittest.TestCase):
         FixBase.call(self, "apply_fix", fix_id=s["id"], confirm=True)
         self.assertIn("shortDescription", (self.plugin / ".codex-plugin" / "plugin.json").read_text())
 
+    # regression (review): a renamed file was neither copied nor removed, yet the fix said "applied"
+    def test_apply_handles_a_renamed_file(self):
+        (self.plugin / "docs").mkdir()
+        (self.plugin / "docs" / "old.md").write_text("old\n")
+        FixBase.scan(self)
+        s = FixBase.fix(self, "discovery", note="FAKE-RENAME")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        FixBase.call(self, "apply_fix", fix_id=s["id"], confirm=True)
+        self.assertFalse((self.plugin / "docs" / "old.md").exists())
+        self.assertEqual((self.plugin / "docs" / "new.md").read_text(), "old\n")
+
     call = FixBase.call
     call_err = FixBase.call_err
     wait_run = FixBase.wait_run
@@ -328,3 +400,12 @@ class Brief(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Locks(unittest.TestCase):
+    # regression (review): start_run and start_fix took the two managers' locks in opposite orders
+    def test_scans_and_fixes_share_one_lock(self):
+        server = mcp_server.Server(roots=[])
+        self.assertIs(server.runs.lock, server.fixes.lock)
+        self.assertIsNone(server.runs.busy())
+        self.assertIsNone(server.fixes.busy())

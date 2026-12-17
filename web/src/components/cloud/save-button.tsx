@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { CloudError, HOSTED, cloud, cloudHere, pendingSave, useCloudUser } from '@/lib/cloud'
 import type { Report } from '@/lib/types'
-import { flush, track } from '@/lib/track'
+import { errorCode, flush, track } from '@/lib/track'
 
 const dark = 'border-white/20 bg-white/5 text-white hover:bg-white/10 hover:text-white'
 
@@ -41,7 +41,7 @@ export function SaveToCloud({ report }: { report: Report | null }) {
       return r.id
     } catch (e) {
       console.error('cloud: save failed', e)
-      track('save_error', { status: e instanceof CloudError ? e.status : 0 }, e)
+      track('save_error', { status: e instanceof CloudError ? e.status : 0, code: errorCode(e) })
       toast.error('Could not save to the cloud', { description: e instanceof Error ? e.message : String(e) })
       return null
     } finally {
@@ -97,7 +97,7 @@ export function SaveToCloud({ report }: { report: Report | null }) {
           track('share_created', { from: 'scan' })
         } catch (e) {
           console.error('cloud: share failed', e)
-          track('share_error', {}, e)
+          track('share_error', { code: errorCode(e) })
           toast.error('Could not make a share link', { description: e instanceof Error ? e.message : String(e) })
         } finally {
           setBusy(null)

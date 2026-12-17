@@ -31,16 +31,19 @@ the cloud (only its scores), and anonymous usage data, which you can turn off.
   what is used and fix what breaks. Each event holds a name, a time, the app version, whether it came from
   the hosted or the local page, numbers and short labels (area names, session counts, a verdict), and two
   random ids: one kept in your browser, one per tab. It never holds plugin code, file paths, questions,
-  test cases, plugin names or your GitHub account; the server drops any value that is not a number, a
-  yes/no or a short word, and error messages are sent with paths, emails and tokens replaced. The browser
-  id is stored only as a keyed hash. Turn it off in **Settings → Usage data** or from the first-run
+  test cases, plugin names, error text or your GitHub account: every event and value must be on a fixed
+  list in the app's source (`web/shared/event-catalog.ts`), and errors are counted by kind (for example
+  "network" or "busy"), never by their text. The browser id is only used as a keyed hash, inside a
+  fixed-size counter of daily people. Turn it off in **Settings → Usage data** or from the first-run
   notice; turning it off also forgets the browser id. Browsers that send Do Not Track or Global Privacy
   Control never send it. Only daily counts are stored, not individual events.
 - **Plugin ranking.** Saved scans (not unsaved ones) feed an internal ranking of plugins by score: the
   plugin name, its best and latest score, models, and how many accounts saved it, without saying which.
-  Deleting a saved scan removes it from the ranking.
-- **Quick fix.** Runs on your computer with your Codex login. The fix lands on a new branch; it is pushed
-  and the pull request opened with your own git and `gh` login, only after you confirm. Nothing about the
+  Deleting a saved scan removes it from the ranking. The scores are the savers' own; we do not re-run them.
+- **Quick fix.** Runs on your computer with your Codex login. Codex edits a plain copy of the plugin; only
+  text edits are kept, and plugin-grade writes them as one commit on a new branch without touching your
+  checkout. It is pushed and the pull request opened with your own git and `gh` login, only after you
+  confirm. Nothing about the
   fix is uploaded beyond the anonymous events above (area, verdict, whether a PR was opened).
 - **The hosted page.** It talks to the grader on your own computer (127.0.0.1) and to its own `/api`; its
   security policy blocks any other address. It sets no tracking cookies. Vercel, which serves the page and

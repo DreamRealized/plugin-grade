@@ -15,7 +15,7 @@ import { GradeClient, Redirecting, forgetConnection, initialConnection, mayAutoC
 import { clearPendingSignIn, pendingSignIn } from '@/lib/oauth'
 import { HistoryPage, SharedPage } from '@/features/cloud-pages'
 import { AdminPage } from '@/features/admin-page'
-import { flush, track } from '@/lib/track'
+import { errorCode, flush, track } from '@/lib/track'
 
 const LAST = 'plugin-grade.last-plugin'
 
@@ -60,7 +60,7 @@ function GraderApp() {
         return // leaving for the consent page; keep the spinner
       }
       setError(e instanceof Error ? e.message : String(e))
-      track('grader_connect_error', {}, e)
+      track('grader_connect_error', { code: errorCode(e) })
       setBusy(false)
     }
   }, [])

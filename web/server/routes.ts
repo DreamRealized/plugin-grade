@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { Conflict, type Store } from './store.js'
 import { cookie, readCookie, sign, verify } from './session.js'
 import { MAX_BODY, validateReport } from './validate.js'
-import { MAX_EVENTS_BODY, cleanBatch, dayOf, tally, type Daily, type Event } from './events.js'
+import { cleanBatch, dayOf, emptyDaily, mergeShards, MAX_EVENTS_BODY, SHARDS, tally, type Daily, type Event } from './events.js'
 
 export type GitHubUser = { id: number; login: string; name: string | null; avatar_url: string }
 
@@ -50,7 +50,9 @@ function safeNext(next: string | null) {
 }
 
 const LOCAL_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/
-const dailyPath = (day: string) => `events/daily/${day}.json`
+const dailyPath = (day: string, shard: number) => `events/daily/${day}/${shard}.json`
+const MAX_PLUGINS = 5000
+const MAX_SAVERS = 2000
 const LEADERBOARD = 'leaderboard/plugins.json'
 /** Per plugin, per saver (a keyed hash of the uid): their saved scans' best and latest score. Recomputed from the
  * saver's own index on every save and delete, so deleting a scan also takes it out of the ranking. */
@@ -87,19 +89,40 @@ async function updateDoc<T>(store: Store, path: string, empty: () => T, fn: (doc
 }
 
 async function recordEvents(d: Deps, events: Event[]) {
-  const now = d.now()
-  const day = dayOf(now)
-  const hash = (aid: string) => createHmac('sha256', d.secret).update(`aid\0${aid}`).digest('hex').slice(0, 16)
-  await updateDoc<Daily>(d.store, dailyPath(day), () => ({ date: day, counts: {}, dims: {}, sums: {}, users: [] }), (doc) => tally(doc, events, hash))
+  const day = dayOf(d.now())
+  const hash = (aid: string) => createHmac('sha256', d.secret).update(`aid\0${aid}`).digest()
+  // regression (review): one document per day took every write; a random shard spreads them out
+  const shard = Math.floor(Math.random() * SHARDS)
+  await updateDoc<Daily>(d.store, dailyPath(day, shard), () => emptyDaily(day), (doc) => tally(doc, events, hash))
 }
 
-/** Saved scans feed a plugin ranking. Recompute this user's mark for one plugin from what they still have saved. */
-async function rank(d: Deps, uid: string, target: string, runs: Entry[]) {
+/** Event posts per client address per minute, per server instance: a brake on scripted floods, not an account. */
+const EVENT_POSTS_PER_MINUTE = 30
+const eventPosts = new Map<string, number[]>()
+function eventLimited(req: Request, now: number) {
+  const ip = (req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0] ?? 'unknown').trim().slice(0, 64)
+  const recent = (eventPosts.get(ip) ?? []).filter((t) => t > now - 60_000)
+  if (eventPosts.size > 10_000) eventPosts.clear()
+  eventPosts.set(ip, [...recent, now])
+  return recent.length >= EVENT_POSTS_PER_MINUTE
+}
+
+/** Saved scans feed a plugin ranking. Recompute this user's marks for some plugins from what they have saved now. */
+async function rank(d: Deps, uid: string, targets: string[]) {
+  // regression (review): ranking from the caller's older copy of the index could write a stale mark
+  const runs = (await d.store.getJSON<Index>(indexPath(uid)))?.value.runs ?? []
+  for (const target of [...new Set(targets)]) await rankOne(d, uid, target, runs)
+}
+
+async function rankOne(d: Deps, uid: string, target: string, runs: Entry[]) {
   const saver = createHmac('sha256', d.secret).update(`uid\0${uid}`).digest('hex').slice(0, 16)
   const mine = runs.filter((r) => r.target === target).sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at))
   await updateDoc<Board>(d.store, LEADERBOARD, () => ({ plugins: {} }), (b) => {
+    // regression (review): the ranking grew without limit; new plugins and savers stop at a cap
+    if (mine.length && !b.plugins[target] && Object.keys(b.plugins).length >= MAX_PLUGINS) return b
     const p = { ...(b.plugins[target] ?? {}) }
     if (!mine.length) delete p[saver]
+    else if (!p[saver] && Object.keys(p).length >= MAX_SAVERS) return b
     else {
       const scores = mine.map((r) => r.overall).filter((x): x is number => x != null)
       p[saver] = {
@@ -180,6 +203,7 @@ async function route(req: Request, d: Deps): Promise<Response> {
     if (method === 'OPTIONS') return empty(204, cors)
     if (method !== 'POST') return err(405, 'use POST')
     if (!allowed) return err(403, 'events come from plugin-grade pages only')
+    if (eventLimited(req, d.now())) return empty(204, cors) // dropped quietly: the page never retries
     const text = await req.text()
     if (text.length > MAX_EVENTS_BODY) return err(413, 'too many events')
     let body: unknown
@@ -252,12 +276,11 @@ async function route(req: Request, d: Deps): Promise<Response> {
     if (!user) return err(401, 'Sign in with GitHub first.')
     if (!d.admins?.includes(user.uid)) return err(403, 'Admins only.')
     const n = Math.min(60, Math.max(1, Number(url.searchParams.get('days')) || 14))
-    const days: (Omit<Daily, 'users'> & { users: number })[] = []
-    for (let i = n - 1; i >= 0; i--) {
-      const day = dayOf(d.now() - i * 86_400_000)
-      const doc = (await d.store.getJSON<Daily>(dailyPath(day)))?.value
-      days.push(doc ? { ...doc, users: doc.users.length } : { date: day, counts: {}, dims: {}, sums: {}, users: 0 })
-    }
+    const dates = Array.from({ length: n }, (_, i) => dayOf(d.now() - (n - 1 - i) * 86_400_000))
+    const days = await Promise.all(dates.map(async (day) => {
+      const shards = await Promise.all(Array.from({ length: SHARDS }, (_, s) => d.store.getJSON<Daily>(dailyPath(day, s))))
+      return mergeShards(day, shards.flatMap((x) => (x ? [x.value] : [])))
+    }))
     return json({ days, plugins: ranking((await d.store.getJSON<Board>(LEADERBOARD))?.value ?? { plugins: {} }) })
   }
   if (parts[0] !== 'runs') return err(404, 'not found')
@@ -285,7 +308,7 @@ async function route(req: Request, d: Deps): Promise<Response> {
     // trash so a retry (or the next delete) removes the documents.
     let trash: Trash[] = []
     let target: string | null = null
-    const after = await updateIndex(d.store, uid, (idx) => {
+    await updateIndex(d.store, uid, (idx) => {
       const gone = idx.runs.find((r) => r.id === id)
       target = gone?.target ?? target
       const earlier = (idx.trash ?? []).find((t) => t.id === id) // a delete of this run that failed half-way
@@ -297,7 +320,7 @@ async function route(req: Request, d: Deps): Promise<Response> {
     if (!known) return err(404, 'not found')
     if (!trash.some((t) => t.id === id)) trash = [...trash, { id, share: null }]
     await emptyTrash(d.store, uid, trash)
-    if (target) await rank(d, uid, target, after.runs).catch((e: unknown) => console.error('cloud: could not update the plugin ranking', target, e))
+    if (target) await rank(d, uid, [target]).catch((e: unknown) => console.error('cloud: could not update the plugin ranking', target, e))
     return empty()
   }
 
@@ -356,12 +379,14 @@ async function upload(req: Request, d: Deps, uid: string): Promise<Response> {
 
   // List it first, so a run is never stored without being listed (and so counted, capped and deletable).
   let trash: Trash[] = []
-  const saved = await updateIndex(d.store, uid, (idx) => {
+  let evicted: string[] = []
+  await updateIndex(d.store, uid, (idx) => {
     const uploads = (idx.uploads ?? []).filter((t) => t > now - 3_600_000)
     if (uploads.length >= UPLOADS_PER_HOUR) throw new Limited()
     const prev = idx.runs.find((r) => r.id === id)
     const all = [{ ...entry, share: prev?.share ?? null }, ...idx.runs.filter((r) => r.id !== id)]
     trash = [...(idx.trash ?? []).filter((t) => t.id !== id), ...all.slice(MAX_RUNS).map((r) => ({ id: r.id, share: r.share }))].slice(-100)
+    evicted = all.slice(MAX_RUNS).map((r) => r.target) // regression (review): scans dropped past the cap kept their rank
     return { runs: all.slice(0, MAX_RUNS), uploads: [...uploads, now], trash }
   })
   try {
@@ -372,6 +397,6 @@ async function upload(req: Request, d: Deps, uid: string): Promise<Response> {
     throw e
   }
   await emptyTrash(d.store, uid, trash).catch((e: unknown) => console.error('cloud: could not delete unlisted runs (kept in trash)', uid, e))
-  await rank(d, uid, entry.target, saved.runs).catch((e: unknown) => console.error('cloud: could not update the plugin ranking', entry.target, e))
+  await rank(d, uid, [entry.target, ...evicted]).catch((e: unknown) => console.error('cloud: could not update the plugin ranking', entry.target, e))
   return json({ id }, 201)
 }

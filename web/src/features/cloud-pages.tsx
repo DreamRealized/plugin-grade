@@ -9,7 +9,7 @@ import { HOSTED, cloud, cloudHere, useCloudUser, type CloudRun } from '@/lib/clo
 import { BAND } from '@/lib/grade'
 import type { PublicReport } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { track } from '@/lib/track'
+import { errorCode, track } from '@/lib/track'
 
 export function Frame({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
   return (
@@ -108,7 +108,7 @@ export function HistoryPage() {
       load()
     } catch (e) {
       console.error('cloud:', what, e)
-      track('history_error', { action: what }, e)
+      track('history_error', { action: what, code: errorCode(e) })
       toast.error(`Could not ${what}`, { description: e instanceof Error ? e.message : String(e) })
     } finally {
       setBusy(null)

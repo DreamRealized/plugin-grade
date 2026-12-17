@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
-import { browserOptedOut, setUsageOn, track, usageNoticeDue, usageNoticeSeen, usageOn } from '@/lib/track'
+import { browserOptedOut, setUsageOn, track, turnOff, usageNoticeDue, usageNoticeSeen, usageOn } from '@/lib/track'
 
-const WHAT = 'Anonymous usage data: which buttons are used, how scans and fixes end, and error messages with paths removed. Never your plugin code, questions, test cases or file paths.'
+const WHAT = 'Anonymous usage data: which buttons are used, how scans and fixes end, and what kind of error happened. Never your plugin code, plugin names, questions, test cases, file paths or error text.'
 
 /** The switch in Settings. */
 export function UsageDataSwitch() {
@@ -13,10 +13,12 @@ export function UsageDataSwitch() {
   return (
     <div className="flex items-start gap-3">
       <Switch id="usage-data" checked={on} disabled={blocked} onCheckedChange={(v) => {
-        if (!v) track('usage_data_turned_off')
-        setUsageOn(v)
+        // regression (review): the "turned off" event was queued and then wiped before it was sent
+        if (v) {
+          setUsageOn(true)
+          track('usage_data_turned_on')
+        } else turnOff('settings')
         setOn(v)
-        if (v) track('usage_data_turned_on')
       }} />
       <div className="space-y-1">
         <Label htmlFor="usage-data">Send anonymous usage data</Label>
@@ -37,8 +39,7 @@ export function UsageNotice() {
       description: WHAT,
       duration: 12_000,
       action: { label: 'Turn off', onClick: () => {
-        track('usage_data_turned_off', { from: 'notice' })
-        setUsageOn(false)
+        turnOff('notice')
         toast.success('Usage data is off')
       } },
     })

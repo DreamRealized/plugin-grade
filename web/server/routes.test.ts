@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
 import { handle, SignInExpired, type Deps } from './routes.js'
+import { mergeShards, type Daily } from './events.js'
 import { MemoryStore, type Store } from './store.js'
 import { sign } from './session.js'
 
@@ -387,8 +388,9 @@ describe('review fixes', () => {
 
 describe('usage events', () => {
   const batch = { v: '0.3.0', surface: 'local', events: [{ name: 'scan_started', ts: 1, aid: 'a'.repeat(22), sid: 'b'.repeat(22), props: { areas: 'geo', path: '/Users/x' } }] }
-  const post = (origin: string | null, body: unknown = batch) => {
-    const headers = new Headers({ 'content-type': 'text/plain' })
+  let ip = 0
+  const post = (origin: string | null, body: unknown = batch, from = `10.0.0.${++ip}`) => {
+    const headers = new Headers({ 'content-type': 'text/plain', 'x-real-ip': from })
     if (origin) headers.set('origin', origin)
     return new Request(`${SITE}/api/events`, { method: 'POST', headers, body: JSON.stringify(body) })
   }
@@ -399,15 +401,32 @@ describe('usage events', () => {
     assert.equal(r.status, 204)
     assert.equal(r.headers.get('access-control-allow-origin'), 'http://127.0.0.1:8765')
     assert.equal((await handle(post(SITE), d)).status, 204)
-    const day = (d.store as MemoryStore).paths().find((p) => p.startsWith('events/daily/'))!
-    const doc = (await d.store.getJSON<{ counts: Record<string, number>; users: string[]; dims: Record<string, Record<string, number>> }>(day))!.value
-    assert.equal(doc.counts.scan_started, 2)
-    assert.equal(doc.users.length, 1)
-    assert.ok(!doc.users[0].includes('aaaa'), 'anonymous ids are stored as keyed hashes')
-    assert.equal(doc.dims.scan_started['surface=local'], 2)
-    // regression: a prop carrying a path must not be stored; only daily counters are kept, no raw events
-    assert.deepEqual((d.store as MemoryStore).paths().filter((p) => p.startsWith('events/')), [day])
-    assert.doesNotMatch(JSON.stringify(doc), /Users/)
+    const paths = (d.store as MemoryStore).paths().filter((p) => p.startsWith('events/'))
+    // regression: only daily counter shards are kept, no raw events
+    assert.ok(paths.length >= 1 && paths.every((p) => /^events\/daily\/\d{4}-\d{2}-\d{2}\/[0-3]\.json$/.test(p)), paths.join(','))
+    const docs = await Promise.all(paths.map(async (p) => (await d.store.getJSON<Daily>(p))!.value))
+    const day = mergeShards(docs[0].date, docs)
+    assert.equal(day.counts.scan_started, 2)
+    assert.equal(day.users, 1)
+    assert.equal(day.dims.scan_started['surface=local'], 2)
+    // regression: a prop carrying a path must not be stored, and ids are not stored as given
+    const raw = JSON.stringify(docs)
+    assert.doesNotMatch(raw, /Users|aaaaaaaa/)
+  })
+
+  // regression (review): nothing slowed a script that posted events in a loop
+  it('drops event posts past the per-minute limit for one address', async () => {
+    const d = deps()
+    const counted = async () => {
+      const paths = (d.store as MemoryStore).paths().filter((p) => p.startsWith('events/'))
+      return mergeShards('x', await Promise.all(paths.map(async (p) => (await d.store.getJSON<Daily>(p))!.value))).counts.scan_started ?? 0
+    }
+    for (let i = 0; i < 30; i++) assert.equal((await handle(post(SITE, batch, '10.9.9.9'), d)).status, 204)
+    assert.equal(await counted(), 30)
+    assert.equal((await handle(post(SITE, batch, '10.9.9.9'), d)).status, 204) // quietly dropped
+    assert.equal(await counted(), 30)
+    await handle(post(SITE, batch, '10.9.9.10'), d) // another address still counts
+    assert.equal(await counted(), 31)
   })
 
   it('refuses other origins and answers the preflight', async () => {

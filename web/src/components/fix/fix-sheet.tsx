@@ -10,7 +10,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { Textarea } from '@/components/ui/textarea'
 import { AREA_LABEL } from '@/lib/grade'
 import { useGrade } from '@/lib/grade-context'
-import { track } from '@/lib/track'
+import { errorCode, track } from '@/lib/track'
 import { cn } from '@/lib/utils'
 import type { FixPlan, FixPr, FixStatus, GradeArea } from '@/lib/types'
 
@@ -69,19 +69,22 @@ export function FixSheet({ path, target, onClose, onFinished }: {
 
   // One request at a time while the fix runs.
   const running = !!fixId && (!status || RUNNING.has(status.state))
+  const watched = useRef(false) // this sheet saw the fix running, so it may count it as finished
   useEffect(() => {
     if (!fixId || !running) return
     let alive = true
     let timer: ReturnType<typeof setTimeout>
     const tick = async () => {
       try {
-        const st = await client.call<FixStatus>('fix_status', { fix_id: fixId, since: cursor.current })
+        const st = await client.call<FixStatus>('fix_status', { fix_id: fixId, since: cursor.current, path })
         if (!alive) return
         cursor.current = st.cursor
         if (st.log.length) setLog((l) => [...l, ...st.log].slice(-400))
         setStatus(st)
-        if (!RUNNING.has(st.state)) {
-          track('fix_finished', { area: st.area, state: st.state, verdict: st.verdict ?? 'none', files: st.files.length })
+        if (RUNNING.has(st.state)) watched.current = true
+        else {
+          // regression (review): reopening a finished fix counted it as finished again
+          if (watched.current) track('fix_finished', { area: st.area, state: st.state, verdict: st.verdict ?? 'none', files: st.files.length })
           onFinished()
           return
         }
@@ -107,7 +110,7 @@ export function FixSheet({ path, target, onClose, onFinished }: {
       setFixId(r.fix_id ?? null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
-      track('fix_error', { area, stage: 'start' })
+      track('fix_error', { area, stage: 'start', code: errorCode(e) })
     } finally {
       setBusy(false)
     }
@@ -117,7 +120,7 @@ export function FixSheet({ path, target, onClose, onFinished }: {
     if (!fixId) return
     setBusy(true)
     try {
-      await client.call('stop_fix', { fix_id: fixId })
+      await client.call('stop_fix', { fix_id: fixId, path })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -128,7 +131,7 @@ export function FixSheet({ path, target, onClose, onFinished }: {
   const refresh = useCallback(async () => {
     if (!fixId) return
     try {
-      setStatus(await client.call<FixStatus>('fix_status', { fix_id: fixId, since: cursor.current }))
+      setStatus(await client.call<FixStatus>('fix_status', { fix_id: fixId, since: cursor.current, path }))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -157,7 +160,7 @@ export function FixSheet({ path, target, onClose, onFinished }: {
           )}
           {fixId && (!status || RUNNING.has(status.state)) && <Progress status={status} log={log} busy={busy} onStop={stop} />}
           {fixId && status && !RUNNING.has(status.state) && (
-            <Result status={status} log={log} onChanged={refresh} onClose={onClose} />
+            <Result path={path} status={status} log={log} onChanged={refresh} onClose={onClose} />
           )}
         </div>
       </SheetContent>
@@ -287,7 +290,7 @@ const VERDICT = {
   worse: { icon: XCircleIcon, cls: 'bg-red-500/10 text-red-200 ring-red-400/30', text: 'Worse: keep your current version' },
 }
 
-function Result({ status: s, log, onChanged, onClose }: { status: FixStatus; log: string[]; onChanged: () => void; onClose: () => void }) {
+function Result({ path, status: s, log, onChanged, onClose }: { path: string; status: FixStatus; log: string[]; onChanged: () => void; onClose: () => void }) {
   if (s.state !== 'ready' && s.state !== 'applied') {
     const msg = s.state === 'no_change' ? `Codex found nothing worth changing. ${s.summary}` :
       s.state === 'rejected' ? `Refused: ${s.error}` : s.state === 'stopped' ? 'Stopped. Nothing was committed.' : `Failed: ${s.error ?? 'unknown error'}`
@@ -318,7 +321,7 @@ function Result({ status: s, log, onChanged, onClose }: { status: FixStatus; log
           ))}
         </ul>
       )}
-      <Actions s={s} onChanged={onChanged} onClose={onClose} />
+      <Actions path={path} s={s} onChanged={onChanged} onClose={onClose} />
       <DiffView diff={s.diff} files={s.files} />
     </div>
   )
@@ -371,13 +374,13 @@ function CheckTable({ s }: { s: FixStatus }) {
   )
 }
 
-function Actions({ s, onChanged, onClose }: { s: FixStatus; onChanged: () => void; onClose: () => void }) {
+function Actions({ path, s, onChanged, onClose }: { path: string; s: FixStatus; onChanged: () => void; onClose: () => void }) {
   const { client } = useGrade()
   const [preview, setPreview] = useState<(FixPr & { title?: string }) | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const pr = s.pr
-  const act = async (what: string, fn: () => Promise<unknown>) => {
+  const act = async (what: 'open_pr' | 'preview_pr' | 'apply' | 'discard', fn: () => Promise<unknown>) => {
     setBusy(what)
     setError(null)
     try {
@@ -385,7 +388,7 @@ function Actions({ s, onChanged, onClose }: { s: FixStatus; onChanged: () => voi
       onChanged()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
-      track('fix_error', { area: s.area, stage: what })
+      track('fix_error', { area: s.area, stage: what.endsWith('pr') ? 'pr' : what, code: errorCode(e) })
     } finally {
       setBusy(null)
     }
@@ -417,11 +420,28 @@ function Actions({ s, onChanged, onClose }: { s: FixStatus; onChanged: () => voi
             <dt className="text-white/50">From</dt><dd className="truncate font-mono">{preview.branch}</dd>
             <dt className="text-white/50">Title</dt><dd className="truncate">{preview.title}</dd>
           </dl>
+          {!!preview.extra_commits?.length && (
+            <div role="alert" className="rounded-lg bg-amber-500/10 p-3 text-xs text-amber-100 ring-1 ring-amber-400/30">
+              <p className="font-medium">
+                {preview.extra_commits.length > 20 ? 'More than 20' : preview.extra_commits.length} local commit{preview.extra_commits.length === 1 ? '' : 's'} not on {preview.base} would go out with this fix:
+              </p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-amber-100/80">
+                {preview.extra_commits.slice(0, 5).map((c, i) => <li key={i} className="truncate">{c}</li>)}
+              </ul>
+              <p className="mt-1 text-amber-100/70">Push those first, or open the pull request only if they belong in it.</p>
+            </div>
+          )}
+          {preview.body && (
+            <details className="text-xs">
+              <summary className="cursor-pointer text-white/60 hover:text-white">Pull request text</summary>
+              <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-black/40 p-3 font-mono text-[11px] text-white/70">{preview.body}</pre>
+            </details>
+          )}
           <p className="text-xs text-white/50">Pushes with your own git login{preview.gh ? ' and opens it with gh' : '; without gh you finish it on GitHub'}.</p>
           <div className="flex gap-2">
             <Button size="sm" disabled={!!busy} className="bg-[#ff4a1c] text-white hover:bg-[#ff6a40]"
               onClick={() => act('open_pr', async () => {
-                const r = await client.call<FixPr>('open_pr', { fix_id: s.id, confirm: true })
+                const r = await client.call<FixPr>('open_pr', { fix_id: s.id, confirm: true, path })
                 track('fix_pr_opened', { area: s.area, verdict: s.verdict ?? 'none', via: r.url ? 'gh' : 'compare' })
               })}>
               {busy === 'open_pr' ? <Loader2Icon className="animate-spin" /> : <GitPullRequestIcon />} Push and open
@@ -435,7 +455,7 @@ function Actions({ s, onChanged, onClose }: { s: FixStatus; onChanged: () => voi
             <Button disabled={!pr.can_open || !!busy}
               className={cn(s.verdict === 'better' ? 'bg-[#ff4a1c] text-white hover:bg-[#ff6a40]' : 'bg-white/10 text-white hover:bg-white/20')}
               onClick={() => act('preview_pr', async () => {
-                setPreview(await client.call<FixPr & { title: string }>('open_pr', { fix_id: s.id }))
+                setPreview(await client.call<FixPr & { title: string }>('open_pr', { fix_id: s.id, path }))
               })}>
               {busy === 'preview_pr' ? <Loader2Icon className="animate-spin" /> : <GitPullRequestIcon />} Open pull request
             </Button>
@@ -443,7 +463,7 @@ function Actions({ s, onChanged, onClose }: { s: FixStatus; onChanged: () => voi
             <Button disabled={!!busy} className="bg-[#ff4a1c] text-white hover:bg-[#ff6a40]"
               onClick={() => window.confirm(`Copy ${s.files.length} changed file(s) into your plugin?`) &&
                 act('apply', async () => {
-                  await client.call('apply_fix', { fix_id: s.id, confirm: true })
+                  await client.call('apply_fix', { fix_id: s.id, confirm: true, path })
                   track('fix_applied', { area: s.area, verdict: s.verdict ?? 'none' })
                 })}>
               {busy === 'apply' ? <Loader2Icon className="animate-spin" /> : <CheckCircle2Icon />} Apply to my plugin
@@ -452,7 +472,7 @@ function Actions({ s, onChanged, onClose }: { s: FixStatus; onChanged: () => voi
           <Button variant="ghost" disabled={!!busy} className="text-white/60 hover:bg-white/10 hover:text-white"
             onClick={() => window.confirm('Delete this fix and its branch?') &&
               act('discard', async () => {
-                await client.call('discard_fix', { fix_id: s.id })
+                await client.call('discard_fix', { fix_id: s.id, path })
                 track('fix_discarded', { area: s.area, verdict: s.verdict ?? 'none' })
                 onClose()
               })}>

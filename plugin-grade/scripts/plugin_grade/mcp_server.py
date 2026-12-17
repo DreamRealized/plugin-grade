@@ -151,11 +151,11 @@ TOOLS = [
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}},
     {"name": "fix_status", "title": "Fix progress",
      "description": "State of a fix: log, the diff, the before/after check with 95% intervals, the verdict and the PR.",
-     "inputSchema": _schema({"fix_id": {"type": "string"}, "since": {"type": "integer", "minimum": 0}}, ["fix_id"]),
+     "inputSchema": _schema({"fix_id": {"type": "string"}, "since": {"type": "integer", "minimum": 0}, "path": PATH}, ["fix_id"]),
      "annotations": RO},
     {"name": "stop_fix", "title": "Stop a fix",
      "description": "Stop a running fix. Nothing is committed.",
-     "inputSchema": _schema({"fix_id": {"type": "string"}}, ["fix_id"]),
+     "inputSchema": _schema({"fix_id": {"type": "string"}, "path": PATH}, ["fix_id"]),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
     {"name": "list_fixes", "title": "List fixes",
      "description": "Fixes started from this server for a plugin, newest first.",
@@ -163,15 +163,15 @@ TOOLS = [
     {"name": "open_pr", "title": "Open pull request",
      "description": "Push a ready fix's branch with the user's own git login and open a pull request with gh. Without "
                     "confirm=true it only returns the repository, branches and title; the user must agree first.",
-     "inputSchema": _schema({"fix_id": {"type": "string"}, "confirm": {"type": "boolean"}}, ["fix_id"]),
+     "inputSchema": _schema({"fix_id": {"type": "string"}, "confirm": {"type": "boolean"}, "path": PATH}, ["fix_id"]),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}},
     {"name": "apply_fix", "title": "Apply a fix",
      "description": "For a plugin that is not in git: copy a ready fix's files into the plugin. Needs confirm=true.",
-     "inputSchema": _schema({"fix_id": {"type": "string"}, "confirm": {"type": "boolean"}}, ["fix_id"]),
+     "inputSchema": _schema({"fix_id": {"type": "string"}, "confirm": {"type": "boolean"}, "path": PATH}, ["fix_id"]),
      "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}},
     {"name": "discard_fix", "title": "Discard a fix",
      "description": "Delete a fix that was not pushed: its branch, worktree and files.",
-     "inputSchema": _schema({"fix_id": {"type": "string"}}, ["fix_id"]),
+     "inputSchema": _schema({"fix_id": {"type": "string"}, "path": PATH}, ["fix_id"]),
      "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}},
 ]
 
@@ -243,8 +243,8 @@ class ActiveRun:
 
 
 class RunManager:
-    def __init__(self):
-        self.lock = threading.RLock()
+    def __init__(self, lock: threading.RLock | None = None):
+        self.lock = lock or threading.RLock()
         self.runs: dict[str, ActiveRun] = {}
         self.busy = lambda: None  # set by the server: a fix holding Codex
 
@@ -255,8 +255,8 @@ class RunManager:
     def start(self, bench, codex: str, opts: Options, jobs: list) -> ActiveRun:
         with self.lock:
             cur = self.active()
-            if not cur and self.busy():
-                raise ToolError(f"a fix is running ({self.busy()}); wait for it to finish")
+            if not cur and (other := self.busy()):
+                raise ToolError(f"a fix is running ({other}); wait for it to finish")
             if cur:
                 raise ToolError(f"a run is already running ({cur.id}, {cur.status()['done']}/{cur.total}); "
                                 "stop it or wait for it to finish")
@@ -294,9 +294,12 @@ class RunManager:
 class Server:
     def __init__(self, roots: list[Path] | None = None):
         self.roots = [Path(r).expanduser().resolve() for r in roots] if roots else []
-        self.runs = RunManager()
-        self.fixes = fix_mod.FixManager(busy=lambda: (self.runs.active() or None) and self.runs.active().id)
-        self.runs.busy = lambda: (self.fixes.active() or None) and self.fixes.active().id
+        # regression (review): two locks taken in opposite orders by start_run and start_fix could deadlock.
+        # One lock guards both: at most one heavy job holds Codex.
+        lock = threading.RLock()
+        self.runs = RunManager(lock)
+        self.fixes = fix_mod.FixManager(busy=lambda: getattr(self.runs.active(), "id", None), lock=lock)
+        self.runs.busy = lambda: getattr(self.fixes.active(), "id", None)
 
     # -- paths ---------------------------------------------------------------
     def _inside(self, p: Path) -> Path:
@@ -616,7 +619,15 @@ class Server:
         try:
             return self.fixes.get(a.get("fix_id"))
         except fix_mod.FixError as e:
+            if not a.get("path"):
+                raise ToolError(f"{e}; pass the plugin's path to read a fix from an earlier server") from e
+        # regression (review): fixes from before a restart are read back from disk, so they can still be
+        # opened, reviewed and discarded
+        try:
+            job = fix_mod.restore(self._load(a.get("path")), a.get("fix_id"))
+        except fix_mod.FixError as e:
             raise ToolError(str(e)) from e
+        return self.fixes.adopt(job)
 
     def t_fix_status(self, a):
         st = self._fix(a).status(int(a.get("since") or 0))
@@ -633,6 +644,17 @@ class Server:
         out = [{"id": f.id, "area": f.area, "state": f.state, "verdict": f.verdict, "branch": f.branch,
                 "title": f.result.get("title", ""), "pr": f.pr.get("url"), "created": f.created}
                for f in reversed(list(self.fixes.fixes.values())) if f.plugin_root == root and f.state != "discarded"]
+        seen = {f["id"] for f in out}
+        try:
+            earlier = fix_mod.listed(self._load(a.get("path")))
+        except ToolError:
+            earlier = []
+        for f in earlier:  # fixes from before this server started
+            if f["id"] not in seen and f.get("state") != "discarded":
+                state = f.get("state") if f.get("state") not in fix_mod.RUNNING else "error"
+                out.append({"id": f["id"], "area": f["area"], "state": state, "verdict": f.get("verdict"),
+                            "branch": f.get("branch"), "title": (f.get("result") or {}).get("title", ""),
+                            "pr": (f.get("pr") or {}).get("url"), "created": f.get("created")})
         return f"{len(out)} fix(es)", {"fixes": out}
 
     def _fix_action(self, fn, *args):

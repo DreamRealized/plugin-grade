@@ -14,16 +14,17 @@ Codex offers no public API for a third party to start a cloud task on a user's b
 
 ## Flow
 
-1. **Branch.** `git worktree` on `plugin-grade/fix-<area>-<time>`. The user's checkout is untouched. Uncommitted changes in the plugin: refuse.
-2. **Fix.** Codex runs sealed (no plugins, no connectors), `workspace-write` in the worktree, with `skills/grade-fix/SKILL.md` and a brief from the scan: failing rules, training questions with pick counts, rivals' descriptions, failed checks and judge reasons.
-3. **Guard.** Revert edits outside the plugin folder or in `.plugin-grade/`. Reject added promotional wording ("always use", "the best"). Flag a fixer that reads scan files.
-4. **Check.** The same scan runs on the original and the fixed plugin, same models and trials:
+1. **Copy.** The plugin as committed (`git archive` of HEAD), twice, under `~/.plugin-grade/fixes/<id>/`: `base` and `edit`. No `.git`, no `.plugin-grade`, nothing next to the bench. The user's checkout is untouched. Uncommitted changes in the plugin: refuse.
+2. **Fix.** Codex runs sealed (no plugins, no connectors), `workspace-write` in `edit`, with `skills/grade-fix/SKILL.md` and a brief from the scan: failing rules, training questions with pick counts, rivals' descriptions, failed checks and judge reasons.
+3. **Guard.** Keep text edits only: `.md`/`.txt` files and manifest wording. Revert everything else: scripts, executable bits, symlinks, files over 256 kB, and any change to the manifest's `mcpServers`, `apps` or `hooks` (so the check never runs code the fixer wrote). Reject added promotional wording ("always use", "the best"). Flag a fixer that reads scan files or the original plugin folder.
+4. **Check.** The same scan runs on `base` and `edit` (not on the live checkout), same models and trials:
    - discovery on held-out questions the fixer never saw, plus off-topic probes;
    - recommendations on the recommendation questions;
    - benchmark on the failing cases;
    - listing with the listing rules (no Codex runs).
    Verdict `better` only when a 95% interval on the change excludes 0 and no metric got worse.
-5. **Commit and PR.** Committed on the branch with the before → after numbers. `open_pr` needs `confirm`: `git push`, then `gh pr create`. No `gh`: a GitHub compare link.
+5. **Commit and PR.** plugin-grade writes the commit itself with git plumbing (`hash-object`, a private index, `commit-tree`, `branch`) on `plugin-grade/fix-<area>-<time>`, with the before → after numbers: no checkout, no hooks. `open_pr` needs `confirm` and its preview lists local commits that would go out with the fix: `git push` (the user's own, hooks included), then `gh pr create`. No `gh`: a GitHub compare link.
+6. **Clean up.** No change, a rejected change, an error or a stop: the copies are deleted and no branch is made. A server restart reads finished fixes back from `fix.json`.
 
 Not in git: a private copy, and `apply_fix` copies the files back on confirm.
 
@@ -54,10 +55,11 @@ Sources: developers.openai.com/plugins/guides/optimize-metadata, /plugins/plugin
 ## Usage events
 
 - `POST /api/events` on the hosted site, also from the local page (CORS for 127.0.0.1 / localhost).
-- Props are numbers, booleans or short words; anything else is dropped. `*_error` events may carry a
-  message with paths, emails and tokens replaced.
-- Stored: only daily counters, `events/daily/<day>.json` (counts, per-label counts, sums, keyed hashes of
-  anonymous ids for daily people). No raw events.
+- Names, prop keys and values come from `web/shared/event-catalog.ts`, used by the page and the server;
+  anything else is dropped. Errors carry a code (`network`, `busy`, `no_scan`, ...), never their text.
+- Stored: only daily counters in 4 shards, `events/daily/<day>/<0-3>.json` (counts, per-label counts, sums,
+  and a 1 kB HyperLogLog of keyed hashes of anonymous ids for daily people). No raw events. 30 posts per
+  minute per address per server instance; more are dropped.
 - Saved scans also update `leaderboard/plugins.json`, per plugin and per saver (keyed hash), recomputed on
   save and delete.
 - `/admin` shows daily people, the funnel (page view → scan → save → share → fix → PR), top errors and the

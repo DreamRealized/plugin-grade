@@ -96,6 +96,7 @@ export function AdminPage() {
           </section>
           <section className="space-y-2">
             <h2 className="font-medium">Plugin ranking</h2>
+            <p className="text-xs text-muted-foreground">From saved scans. Scores are the savers' own runs; plugin-grade did not re-run them.</p>
             {stats.plugins.length === 0 ? (
               <p className="text-sm text-muted-foreground">No saved scans yet.</p>
             ) : (

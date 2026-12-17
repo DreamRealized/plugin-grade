@@ -243,6 +243,10 @@ export type FixPr = {
   url?: string | null
   compare_url?: string | null
   gh_error?: string
+  /** local commits not on the remote that this push would publish too (newest first, at most 21) */
+  extra_commits?: string[]
+  /** the pull request text, in the preview */
+  body?: string
 }
 export type FixStatus = {
   id: string
