@@ -45,18 +45,24 @@ export function FixSheet({ path, target, onClose, onFinished }: {
   const [note, setNote] = useState('')
   const [fixId, setFixId] = useState<string | null>(null)
   const cursor = useRef(0)
-  const area = target?.area
+  const watched = useRef(false) // this sheet saw the fix running, so it may count it as finished
+  const last = useRef<FixTarget | null>(null)
+  if (target) last.current = target
+  const area = (target ?? last.current)?.area
 
-  // A new target: start over (or pick up a fix that is already known).
+  // A new target: start over (or pick up a fix that is already known). Closing keeps the content on screen
+  // while the sheet slides away.
   useEffect(() => {
+    if (!target) return
+    watched.current = false
     setPlan(null)
     setStatus(null)
     setLog([])
     setError(null)
     setNote('')
     cursor.current = 0
-    setFixId(target?.fixId ?? null)
-    if (!target || target.fixId) return
+    setFixId(target.fixId ?? null)
+    if (target.fixId) return
     let alive = true
     client
       .call<FixPlan>('start_fix', { path, area: target.area })
@@ -68,8 +74,7 @@ export function FixSheet({ path, target, onClose, onFinished }: {
   }, [client, path, target])
 
   // One request at a time while the fix runs.
-  const running = !!fixId && (!status || RUNNING.has(status.state))
-  const watched = useRef(false) // this sheet saw the fix running, so it may count it as finished
+  const running = !!target && !!fixId && (!status || RUNNING.has(status.state))
   useEffect(() => {
     if (!fixId || !running) return
     let alive = true
@@ -142,7 +147,7 @@ export function FixSheet({ path, target, onClose, onFinished }: {
       <SheetContent className="dark overflow-y-auto border-white/10 bg-[#0b0d12] text-white data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2 pr-6 text-white">
-            <WandSparklesIcon className="size-5 text-[#ff6a40]" /> Quick fix · {area ? AREA_LABEL[area] : ''}
+            <WandSparklesIcon className="size-5 text-[#ff6a40]" /> Fix · {area ? AREA_LABEL[area] : ''}
           </SheetTitle>
           <SheetDescription className="text-white/60">
             Codex changes your plugin on its own branch. plugin-grade re-scans it on questions the fix never saw, then you decide on the pull request.

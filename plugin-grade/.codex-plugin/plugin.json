@@ -1,6 +1,6 @@
 {
   "name": "plugin-grade",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Grade a Codex plugin across models: does Codex pick it for the questions you care about (GEO), does it make the work better on your own test cases, and what to change. Everything is driven by plain words.",
   "author": {
     "name": "DreamRealized",

@@ -794,6 +794,15 @@ def restore(bench: bench_mod.Bench, fix_id: str) -> FixJob:
         job.diff = (d / "fix.diff").read_text()[:DIFF_CAP]
     except OSError:
         job.diff = ""
+    if not job.diff and job.commit and job.top:  # a fix from before diffs were saved: read it from its commit
+        rng = [f"{job.commit}~1", job.commit]
+        job.diff = git(job.top, "diff", "--no-color", "--no-ext-diff", *rng, check=False).stdout[:DIFF_CAP]
+        job.stats = []
+        for line in git(job.top, "diff", "--numstat", *rng, check=False).stdout.splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) == 3:
+                a, r, f = parts
+                job.stats.append({"file": f, "added": int(a) if a.isdigit() else 0, "removed": int(r) if r.isdigit() else 0})
     job.log, job.log_base, job.lock, job.runner = [], 0, threading.Lock(), None
     job.stopping = threading.Event()
     job.model = bench.models[0]

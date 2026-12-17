@@ -57,6 +57,10 @@ export const EVENTS = {
   saved_scan_deleted: {},
   history_error: { action: ['list', 'share', 'unshare', 'delete', 'load'], code },
 
+  tour_started: { from: ['auto', 'help'] },
+  tour_finished: { steps: num },
+  tour_closed: { step: num, steps: num },
+
   usage_data_turned_on: {},
   usage_data_turned_off: { from: ['settings', 'notice'] },
 } as const satisfies Record<string, Record<string, Spec>>

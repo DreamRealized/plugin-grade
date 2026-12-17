@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangleIcon, CheckIcon, CompassIcon, FileTextIcon, GavelIcon, Loader2Icon, MegaphoneIcon, RadarIcon, SquareIcon, TrophyIcon, WandSparklesIcon } from 'lucide-react'
+import { AlertTriangleIcon, CheckIcon, CircleHelpIcon, CompassIcon, FileTextIcon, GavelIcon, Loader2Icon, MegaphoneIcon, RadarIcon, SquareIcon, TrophyIcon, WandSparklesIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { AREA_LABEL, BAND, METRIC_LABEL, bandOf } from '@/lib/grade'
 import { useGrade } from '@/lib/grade-context'
@@ -9,6 +9,7 @@ import { Gauge } from './gauge'
 import { HudFrame, ScanLog, Telemetry, type HudState } from './hud'
 import { track } from '@/lib/track'
 import { FixSheet, type FixTarget } from '@/components/fix/fix-sheet'
+import { startTour, tourDone } from '@/components/tour/scan-tour'
 
 type RowId = GradeArea | 'judge'
 export type RowDef = { id: RowId; label: string; what: string; kinds: string[]; icon: ReactNode }
@@ -100,16 +101,32 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
   const rows = ROWS.map((r) => ({ def: r, st: rowState(r, mine, scanning, grade, info, judged) }))
   const issues = useMemo(() => issueList(grade, info?.listing.findings), [grade, info])
 
+  // The guided tour opens once by itself, after the first finished scan has settled on screen.
+  const showTour = !!grade && !scanning && !fixTarget
+  useEffect(() => {
+    if (!showTour || tourDone()) return
+    const t = setTimeout(() => startTour('auto'), 1600)
+    return () => clearTimeout(t)
+  }, [showTour])
+
   const hud: HudState = scanning ? 'scanning' : mine?.state === 'error' ? 'error' : mine?.state === 'stopped' ? 'stopped' : grade ? 'done' : 'idle'
   return (
-    <HudFrame state={hud} title="health scan" meta={info ? `${info.plugin.name} v${info.plugin.version}` : undefined}>
+    <HudFrame state={hud} title="health scan" meta={info ? `${info.plugin.name} v${info.plugin.version}` : undefined}
+      extra={grade && !scanning ? (
+        <button type="button" onClick={() => startTour('help')}
+          className="flex items-center gap-1 rounded px-1.5 py-0.5 tracking-[0.18em] text-white/60 uppercase ring-1 ring-white/15 hover:bg-white/10 hover:text-white">
+          <CircleHelpIcon className="size-3.5" /> Guide
+        </button>
+      ) : undefined}>
       <div className="grid gap-8 p-6 sm:p-8 lg:grid-cols-[18rem_minmax(0,1fr)]">
         <div className="flex flex-col items-center gap-4">
+          <div data-tour="score" className="flex flex-col items-center gap-4">
           <Gauge mode={mode} percent={percent} score={overall ?? null} band={band} sessions={doneAll} />
           <div className="text-center">
             <div className="font-mono text-[11px] tracking-[0.3em] text-white/50 uppercase">Plugin health score</div>
             {grade?.low_confidence && !scanning && <div className="mt-1 text-xs text-amber-300/90">Few sessions: a rough read</div>}
             {!grade && !scanning && overall != null && <div className="mt-1 text-xs text-white/50">Listing only. Scan for the full score.</div>}
+          </div>
           </div>
           <div className="flex flex-wrap justify-center gap-2">
             {scanning ? (
@@ -122,14 +139,14 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
                 {stopping ? 'Stopping…' : 'Stop scan'}
               </Button>
             ) : (
-              <Button size="lg" className="bg-[#ff4a1c] px-8 text-white shadow-[0_0_24px_rgba(255,74,28,0.45)] hover:bg-[#ff6a40]" disabled={!canScan || !!(run && run.state === 'running')} onClick={() => {
+              <Button size="lg" data-tour="scan" className="bg-[#ff4a1c] px-8 text-white shadow-[0_0_24px_rgba(255,74,28,0.45)] hover:bg-[#ff6a40]" disabled={!canScan || !!(run && run.state === 'running')} onClick={() => {
                 track(grade ? 'scan_again_clicked' : 'scan_now_clicked')
                 onScan()
               }}>
                 <RadarIcon /> {grade ? 'Scan again' : 'Scan now'}
               </Button>
             )}
-            {!scanning && actions}
+            {!scanning && actions && <span data-tour="save" className="flex flex-wrap justify-center gap-2">{actions}</span>}
           </div>
           {!canScan && !scanning && <p className="max-w-60 text-center text-xs text-white/50">Add discovery questions or test cases first, then scan.</p>}
           {run?.state === 'running' && !mine && <p className="max-w-60 text-center text-xs text-white/50">Another plugin is being scanned.</p>}
@@ -138,7 +155,7 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
         <div className="min-w-0 space-y-4">
           <Ticker run={mine} scanning={scanning} />
           {mine && <Telemetry run={mine} doneAll={doneAll} totalAll={totalAll} />}
-          <ul className="space-y-2">
+          <ul className="space-y-2" data-tour="areas">
             {rows.map(({ def, st }, i) => (
               <AreaRow key={def.id} def={def} st={st} grade={grade} index={i}
                 fix={scanning || !grade ? undefined : rowFix(def.id, st, fixes, (t) => {
@@ -204,11 +221,14 @@ export function AreaRow({ def, st, grade, index = 0, fix }: { def: RowDef; st: R
         )}
         <span className="shrink-0"><RowStatus st={st} band={b} /></span>
         {fix && (
-          <button type="button" onClick={fix.onClick} aria-label={`${fix.label}: ${def.label}`}
-            className={cn('pg-fixbtn inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 font-mono text-[11px] tracking-wide uppercase ring-1 transition-colors focus-visible:outline-2 focus-visible:outline-orange-300',
-              fix.running ? 'bg-orange-500/15 text-orange-200 ring-orange-400/40' : 'bg-white/5 text-white/80 ring-white/15 hover:bg-orange-500/15 hover:text-orange-100 hover:ring-orange-400/50')}>
+          <button type="button" onClick={fix.onClick} aria-label={`${fix.label}: ${def.label}`} data-tour="fix"
+            title="Codex improves this area on a new branch and checks it. Nothing is pushed until you say so."
+            className={cn('pg-fixbtn inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ring-1 transition-colors focus-visible:outline-2 focus-visible:outline-orange-300',
+              fix.running ? 'bg-orange-500/15 text-orange-200 ring-orange-400/40'
+                : fix.label === 'Fix' ? 'bg-[#ff4a1c] text-white ring-[#ff4a1c] hover:bg-[#ff6a40]'
+                  : 'bg-white/5 text-white/85 ring-white/20 hover:bg-orange-500/15 hover:text-orange-100 hover:ring-orange-400/50')}>
             {fix.running ? <Loader2Icon className="size-3.5 animate-spin" /> : <WandSparklesIcon className="size-3.5" />}
-            <span className="hidden sm:inline">{fix.label}</span>
+            {fix.label}
           </button>
         )}
       </div>
@@ -233,7 +253,7 @@ function rowFix(id: string, st: RowState, fixes: FixListItem[], open: (t: FixTar
   if (last && ['preparing', 'fixing', 'checking', 'verifying'].includes(last.state)) return { label: 'Fixing', running: true, onClick: () => open({ area, fixId: last.id }) }
   if (last && last.state === 'ready') return { label: last.pr ? 'PR opened' : 'Review fix', running: false, onClick: () => open({ area, fixId: last.id }) }
   if (st.status !== 'done' || st.score == null || st.score >= FIX_BELOW) return undefined
-  return { label: 'Quick fix', running: false, onClick: () => open({ area }) }
+  return { label: 'Fix', running: false, onClick: () => open({ area }) }
 }
 
 function RowStatus({ st, band }: { st: RowState; band: ReturnType<typeof bandOf> }) {
@@ -336,7 +356,7 @@ export function ModelChips({ grade }: { grade: Grade }) {
 export function Issues({ issues }: { issues: { text: string; detail: string }[] }) {
   if (!issues.length) return null
   return (
-    <div className="rounded-xl bg-white/5 p-4 ring-1 ring-white/10">
+    <div className="rounded-xl bg-white/5 p-4 ring-1 ring-white/10" data-tour="issues">
       <div className="mb-2 flex items-center gap-2 text-sm font-medium"><AlertTriangleIcon className="size-4 text-amber-300" /> Fix these first <span className="font-mono text-[10px] text-white/40">{issues.length} found</span></div>
       <ul className="space-y-2">
         {issues.slice(0, 5).map((i, n) => (

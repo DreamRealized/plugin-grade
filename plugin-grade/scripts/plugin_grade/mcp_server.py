@@ -42,7 +42,7 @@ from .codexenv import AuthBridge, CodexError, feature_names, find_codex, isolati
 from . import runner as runner_mod
 from .runner import Options, Runner, estimate, plan
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 AREAS = {"geo", "rec", "bench"}

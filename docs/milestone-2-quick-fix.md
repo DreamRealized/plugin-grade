@@ -52,6 +52,13 @@ Sources: developers.openai.com/plugins/guides/optimize-metadata, /plugins/plugin
 - A fix's own check runs (`*-fix-before-*`, `*-fix-after-*`) are labelled in Runs and never count as the
   plugin's latest scan.
 
+## Guided tour
+
+- A spotlight tour of the scan screen (driver.js): score, areas, **Fix**, "Fix these first", Scan again,
+  Save and share, the edit tabs. Seven steps at most; parts not on screen are skipped.
+- Opens once by itself after the first finished scan; the **Guide** button in the scan header replays it.
+- The row button says **Fix** in words (an icon alone did not say what it does).
+
 ## Usage events
 
 - `POST /api/events` on the hosted site, also from the local page (CORS for 127.0.0.1 / localhost).
