@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { Gauge } from '@/components/scan/gauge'
+import { HudFrame } from '@/components/scan/hud'
 import { AreaRow, Issues, ModelChips, ROWS, issueList, judgedCount, type RowState } from '@/components/scan/scan-panel'
 import type { GradeArea, PublicReport } from '@/lib/types'
 
@@ -19,9 +20,8 @@ export function ReportCard({ report, uploadedAt, actions }: { report: PublicRepo
   })
   const when = m.finished || m.started || uploadedAt
   return (
-    <section className="pg-scanner relative overflow-hidden rounded-2xl text-white shadow-xl ring-1 ring-white/10">
-      <div className="pg-grid pointer-events-none absolute inset-0" />
-      <div className="relative grid gap-8 p-6 sm:p-8 lg:grid-cols-[18rem_minmax(0,1fr)]">
+    <HudFrame state="done" title="scan report" meta={m.target_hash ? `#${String(m.target_hash).slice(0, 10)}` : undefined}>
+      <div className="grid gap-8 p-6 sm:p-8 lg:grid-cols-[18rem_minmax(0,1fr)]">
         <div className="flex flex-col items-center gap-4">
           <Gauge mode="done" percent={100} score={g.overall} band={g.band} />
           <div className="text-center">
@@ -43,8 +43,8 @@ export function ReportCard({ report, uploadedAt, actions }: { report: PublicRepo
             </p>
           </div>
           <ul className="space-y-2">
-            {rows.map(({ def, st }) => (
-              <AreaRow key={def.id} def={def} st={st} grade={g} />
+            {rows.map(({ def, st }, i) => (
+              <AreaRow key={def.id} def={def} st={st} grade={g} index={i} />
             ))}
           </ul>
           <ModelChips grade={g} />
@@ -57,6 +57,6 @@ export function ReportCard({ report, uploadedAt, actions }: { report: PublicRepo
           )}
         </div>
       </div>
-    </section>
+    </HudFrame>
   )
 }

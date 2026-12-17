@@ -6,6 +6,7 @@ import { useGrade } from '@/lib/grade-context'
 import { cn } from '@/lib/utils'
 import type { Grade, GradeArea, PluginInfo, Report, RunStatus } from '@/lib/types'
 import { Gauge } from './gauge'
+import { HudFrame, ScanLog, Telemetry, type HudState } from './hud'
 
 type RowId = GradeArea | 'judge'
 export type RowDef = { id: RowId; label: string; what: string; kinds: string[]; icon: ReactNode }
@@ -64,7 +65,10 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
   const justFinished = !!mine && !scanning && report?.run === mine.run
   const mode = scanning ? 'scanning' : justFinished ? 'done' : 'idle'
 
-  const totalAll = mine ? mine.total + (mine.areas?.judge?.total ?? 0) : 0
+  // Judging starts after the benchmark; until its own total is known, count one judging step per benchmark
+  // session so the dial does not stall near 100% while answers are judged.
+  const judgeTotal = mine?.areas?.judge?.total ?? (scanning ? (mine?.areas?.bench?.total ?? 0) : 0)
+  const totalAll = mine ? mine.total + judgeTotal : 0
   const doneAll = mine ? mine.done + (mine.areas?.judge?.done ?? 0) : 0
   // regression: judging's total only appears once judging starts, which pulled the dial back from 100%
   const raw = totalAll ? (100 * doneAll) / totalAll : 0
@@ -79,14 +83,14 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
   const rows = ROWS.map((r) => ({ def: r, st: rowState(r, mine, scanning, grade, info, judged) }))
   const issues = useMemo(() => issueList(grade, info?.listing.findings), [grade, info])
 
+  const hud: HudState = scanning ? 'scanning' : mine?.state === 'error' ? 'error' : mine?.state === 'stopped' ? 'stopped' : grade ? 'done' : 'idle'
   return (
-    <section className="pg-scanner relative overflow-hidden rounded-2xl text-white shadow-xl ring-1 ring-white/10">
-      <div className="pg-grid pointer-events-none absolute inset-0" />
-      <div className="relative grid gap-8 p-6 sm:p-8 lg:grid-cols-[18rem_minmax(0,1fr)]">
+    <HudFrame state={hud} title="health scan" meta={info ? `${info.plugin.name} v${info.plugin.version}` : undefined}>
+      <div className="grid gap-8 p-6 sm:p-8 lg:grid-cols-[18rem_minmax(0,1fr)]">
         <div className="flex flex-col items-center gap-4">
-          <Gauge mode={mode} percent={percent} score={overall ?? null} band={band} />
+          <Gauge mode={mode} percent={percent} score={overall ?? null} band={band} sessions={doneAll} />
           <div className="text-center">
-            <div className="text-xs tracking-[0.2em] text-white/50 uppercase">Plugin health score</div>
+            <div className="font-mono text-[11px] tracking-[0.3em] text-white/50 uppercase">Plugin health score</div>
             {grade?.low_confidence && !scanning && <div className="mt-1 text-xs text-amber-300/90">Few sessions: a rough read</div>}
             {!grade && !scanning && overall != null && <div className="mt-1 text-xs text-white/50">Listing only. Scan for the full score.</div>}
           </div>
@@ -113,11 +117,13 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
 
         <div className="min-w-0 space-y-4">
           <Ticker run={mine} scanning={scanning} />
+          {mine && <Telemetry run={mine} doneAll={doneAll} totalAll={totalAll} />}
           <ul className="space-y-2">
-            {rows.map(({ def, st }) => (
-              <AreaRow key={def.id} def={def} st={st} grade={grade} />
+            {rows.map(({ def, st }, i) => (
+              <AreaRow key={def.id} def={def} st={st} grade={grade} index={i} />
             ))}
           </ul>
+          {scanning && mine && <ScanLog run={mine} />}
           {!scanning && grade && <ModelChips grade={grade} />}
           {!scanning && <Issues issues={issues} />}
         </div>
@@ -125,17 +131,29 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
       <div className="sr-only" aria-live="polite">
         {scanning ? `Scanning ${Math.floor(percent)} percent` : mode === 'done' && overall != null ? `Scan finished. Score ${overall}` : ''}
       </div>
-    </section>
+    </HudFrame>
   )
 }
 
-export function AreaRow({ def, st, grade }: { def: RowDef; st: RowState; grade: Grade | undefined }) {
+export function AreaRow({ def, st, grade, index = 0 }: { def: RowDef; st: RowState; grade: Grade | undefined; index?: number }) {
   const pct = st.total ? (100 * st.done) / st.total : st.status === 'done' ? 100 : 0
   const b = bandOf(st.score)
   const lift = def.id === 'benchmark' ? grade?.areas.benchmark?.lift : undefined
+  // A row that just finished flashes once.
+  const prev = useRef(st.status)
+  const [flash, setFlash] = useState(0)
+  useEffect(() => {
+    if (st.status === 'done' && (prev.current === 'active' || prev.current === 'queued')) setFlash((n) => n + 1)
+    prev.current = st.status
+  }, [st.status])
   return (
-    <li className={cn('rounded-xl px-4 py-3 ring-1 transition-colors', st.status === 'active' ? 'bg-orange-500/10 ring-orange-400/40' : 'bg-white/[0.04] ring-white/10')}>
-      <div className="flex items-center gap-3">
+    <li key={flash} style={{ animationDelay: flash ? undefined : `${index * 70}ms` }}
+      className={cn('relative overflow-hidden rounded-xl px-4 py-3 ring-1 transition-colors', flash ? 'pg-flash' : 'pg-in',
+        st.status === 'active' ? 'bg-orange-500/10 ring-orange-400/40' : 'bg-white/[0.04] ring-white/10')}>
+      {st.status === 'active' && (
+        <span aria-hidden className="pg-laser pointer-events-none absolute inset-y-0 left-0 w-1/5 bg-gradient-to-r from-transparent via-orange-300/25 to-transparent" />
+      )}
+      <div className="relative flex items-center gap-3">
         <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg [&_svg]:size-4',
           st.status === 'active' ? 'bg-orange-500/20 text-orange-300' : st.status === 'done' ? 'bg-white/10 text-white' : 'bg-white/5 text-white/40')}>
           {def.icon}
@@ -149,11 +167,17 @@ export function AreaRow({ def, st, grade }: { def: RowDef; st: RowState; grade: 
           </div>
           <div className="truncate text-xs text-white/50">{def.what}</div>
         </div>
+        {st.status === 'active' && (
+          <span aria-hidden className="pg-eq flex h-4 shrink-0 items-end gap-[3px] text-orange-300">
+            {[0, 1, 2, 3, 4].map((i) => <i key={i} style={{ height: '100%', animationDelay: `${i * 0.13}s` }} />)}
+          </span>
+        )}
         <span className="shrink-0"><RowStatus st={st} band={b} /></span>
       </div>
       {(st.status === 'active' || st.status === 'queued') && (
         <div className="relative mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
-          <div className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-300 transition-[width] duration-500" style={{ width: `${pct}%` }} />
+          <div className={cn('h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-300 transition-[width] duration-500 shadow-[0_0_10px_rgba(255,120,60,0.7)]', st.status === 'active' && 'pg-stripes')}
+            style={{ width: `${pct}%`, backgroundColor: undefined }} />
           {st.status === 'active' && <div className="pg-shimmer absolute inset-y-0 left-0 w-1/4 bg-gradient-to-r from-transparent via-white/40 to-transparent" />}
         </div>
       )}
@@ -262,11 +286,11 @@ export function Issues({ issues }: { issues: { text: string; detail: string }[] 
   if (!issues.length) return null
   return (
     <div className="rounded-xl bg-white/5 p-4 ring-1 ring-white/10">
-      <div className="mb-2 text-sm font-medium">Fix these first</div>
+      <div className="mb-2 flex items-center gap-2 text-sm font-medium"><AlertTriangleIcon className="size-4 text-amber-300" /> Fix these first <span className="font-mono text-[10px] text-white/40">{issues.length} found</span></div>
       <ul className="space-y-2">
         {issues.slice(0, 5).map((i, n) => (
-          <li key={n} className="flex gap-2 text-sm">
-            <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-amber-300" />
+          <li key={n} className="pg-in flex gap-2 text-sm" style={{ animationDelay: `${300 + n * 110}ms` }}>
+            <span className="mt-0.5 shrink-0 rounded bg-amber-400/15 px-1.5 font-mono text-[10px] leading-4 tracking-wider text-amber-300 ring-1 ring-amber-300/30">WARN</span>
             <span>
               {i.text} <span className="text-white/50">· {i.detail}</span>
             </span>
