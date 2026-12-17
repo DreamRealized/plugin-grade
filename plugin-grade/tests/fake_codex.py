@@ -60,6 +60,24 @@ if "PLUGIN-GRADE FIX" in prompt:
         data = json.loads(mf.read_text())
         data["mcpServers"] = "./.mcp.json"
         mf.write_text(json.dumps(data))
+    if "FAKE-SECRET" in prompt:
+        (cwd / "NOTES.md").write_text("Setup\naws_access_key_id = AKIAABCDEFGHIJKLMNOP\n")
+        changes.append({"file": "NOTES.md", "why": "notes"})
+    if "FAKE-LOCALPATH" in prompt:
+        (cwd / "NOTES.md").write_text(f"See {Path.home()}/work/secret-project for details\n")
+    if "FAKE-LATE" in prompt:
+        # a process left behind that edits the plugin after the fixer has finished
+        sk = next(cwd.glob("skills/*/SKILL.md"))
+        import subprocess as sp
+        sp.Popen(["/bin/sh", "-c", f"sleep 1.5; echo LATE-EDIT >> '{sk}'"], stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    if "FAKE-SKILLSPATH" in prompt:
+        mf = cwd / ".codex-plugin" / "plugin.json"
+        data = json.loads(mf.read_text())
+        data["skills"] = "../../elsewhere/skills"
+        mf.write_text(json.dumps(data))
+    if "FAKE-CASE" in prompt:
+        (cwd / "docs" / "guide.md").rename(cwd / "docs" / "tmp-guide.md")
+        (cwd / "docs" / "tmp-guide.md").rename(cwd / "docs" / "Guide.md")
     if "FAKE-RENAME" in prompt:
         (cwd / "docs" / "old.md").rename(cwd / "docs" / "new.md")
         changes.append({"file": "docs/new.md", "why": "rename"})

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
-import { handle, SignInExpired, type Deps } from './routes.js'
+import { eventPostsTracked, handle, SignInExpired, type Deps } from './routes.js'
 import { mergeShards, type Daily } from './events.js'
 import { MemoryStore, type Store } from './store.js'
 import { sign } from './session.js'
@@ -427,6 +427,27 @@ describe('usage events', () => {
     assert.equal(await counted(), 30)
     await handle(post(SITE, batch, '10.9.9.10'), d) // another address still counts
     assert.equal(await counted(), 31)
+  })
+
+  // regression (review 2): rejected posts still added to the list (a steady flood stayed blocked forever and
+  // cost more each time), and passing 10,000 addresses reset every limit at once
+  it('a blocked address is let in again a minute later, and the address list stays bounded', async () => {
+    let t = 1_800_000_000_000
+    const d = deps({ now: () => t })
+    const counted = async () => {
+      const paths = (d.store as MemoryStore).paths().filter((p) => p.startsWith('events/'))
+      return mergeShards('x', await Promise.all(paths.map(async (p) => (await d.store.getJSON<Daily>(p))!.value))).counts.scan_started ?? 0
+    }
+    for (let i = 0; i < 30; i++) await handle(post(SITE, batch, '10.7.7.7'), d)
+    t += 30_000
+    for (let i = 0; i < 100; i++) await handle(post(SITE, batch, '10.7.7.7'), d) // all dropped
+    assert.equal(await counted(), 30)
+    t += 31_000
+    await handle(post(SITE, batch, '10.7.7.7'), d)
+    assert.equal(await counted(), 31)
+    for (let i = 0; i < 12_000; i++) await handle(new Request(`${SITE}/api/events`, { method: 'POST', body: '{}',
+      headers: { origin: SITE, 'content-type': 'text/plain', 'x-real-ip': `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}` } }), d)
+    assert.ok(eventPostsTracked() <= 10_000)
   })
 
   it('refuses other origins and answers the preflight', async () => {

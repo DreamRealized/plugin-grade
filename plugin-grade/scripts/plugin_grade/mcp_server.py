@@ -651,8 +651,7 @@ class Server:
             earlier = []
         for f in earlier:  # fixes from before this server started
             if f["id"] not in seen and f.get("state") != "discarded":
-                state = f.get("state") if f.get("state") not in fix_mod.RUNNING else "error"
-                out.append({"id": f["id"], "area": f["area"], "state": state, "verdict": f.get("verdict"),
+                out.append({"id": f["id"], "area": f["area"], "state": f["state"], "verdict": f.get("verdict"),
                             "branch": f.get("branch"), "title": (f.get("result") or {}).get("title", ""),
                             "pr": (f.get("pr") or {}).get("url"), "created": f.get("created")})
         return f"{len(out)} fix(es)", {"fixes": out}

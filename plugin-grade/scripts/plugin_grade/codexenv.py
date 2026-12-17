@@ -398,6 +398,11 @@ class Home:
                         pass
                     proc.wait()
             finally:
+                # regression (review 2): processes a session left running kept writing after it ended
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
                 with _LIVE_LOCK:
                     _LIVE.discard(proc)
         tail = err_path.read_text(errors="replace")[-1500:] if err_path.exists() else ""

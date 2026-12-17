@@ -21,7 +21,23 @@ describe('events', () => {
     const out = cleanBatch({ events: [ev('fix_started', {
       path: '/Users/dev/plugins/widgets', question: 'how do I deploy', nested: { a: 1 }, area: 'discovery', mode: 'my-plugin', sessions: 1e12,
     })] })
-    assert.deepEqual(out[0].props, { area: 'discovery', sessions: 1e6 })
+    assert.deepEqual(out[0].props, { area: 'discovery' })
+  })
+
+  // regression (review 2): any number in ±1e6 passed, so a few events could skew a sum
+  it('keeps numbers only inside the range set for each prop', () => {
+    const out = cleanBatch({ events: [
+      ev('fix_clicked', { area: 'listing', resume: false, score: 67 }),
+      ev('fix_clicked', { area: 'listing', resume: false, score: -5 }),
+      ev('fix_clicked', { area: 'listing', resume: false, score: 101 }),
+      ev('tour_closed', { step: 3.7, steps: 7 }),
+    ] })
+    assert.deepEqual(out.map((e) => e.props), [
+      { area: 'listing', resume: false, score: 67 },
+      { area: 'listing', resume: false },
+      { area: 'listing', resume: false },
+      { step: 4, steps: 7 },
+    ])
   })
 
   // regression (review): free-form names, keys and values let anyone grow the daily document without limit

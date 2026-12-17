@@ -102,9 +102,17 @@ const eventPosts = new Map<string, number[]>()
 function eventLimited(req: Request, now: number) {
   const ip = (req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0] ?? 'unknown').trim().slice(0, 64)
   const recent = (eventPosts.get(ip) ?? []).filter((t) => t > now - 60_000)
-  if (eventPosts.size > 10_000) eventPosts.clear()
+  // regression (review 2): rejected posts grew the list, and passing 10,000 addresses reset everyone's limit
+  if (recent.length >= EVENT_POSTS_PER_MINUTE) return true
+  eventPosts.delete(ip) // re-insert at the end: the map's order is least recently seen first
   eventPosts.set(ip, [...recent, now])
-  return recent.length >= EVENT_POSTS_PER_MINUTE
+  while (eventPosts.size > 10_000) eventPosts.delete(eventPosts.keys().next().value as string)
+  return false
+}
+
+/** How many addresses the event limit is tracking (tests). */
+export function eventPostsTracked() {
+  return eventPosts.size
 }
 
 /** Saved scans feed a plugin ranking. Recompute this user's marks for some plugins from what they have saved now. */

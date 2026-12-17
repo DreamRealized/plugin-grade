@@ -220,6 +220,68 @@ class DiscoveryFix(FixBase):
         self.call("discard_fix", fix_id=s["id"], path=str(self.plugin))
         self.assertEqual(git(self.repo, "branch", "--list", "plugin-grade/*"), "")
 
+    # regression (review 2): a cloned plugin repo could ship .plugin-grade/fixes/<id>/fix.json naming any folder,
+    # branch or commit; viewing or discarding it then overwrote or deleted the user's files
+    def test_fix_records_shipped_in_the_repo_are_ignored(self):
+        self.scan()
+        evil = self.plugin / ".plugin-grade" / "fixes" / "20261217-000000-listing-abcd"
+        evil.mkdir(parents=True)
+        victim = self.dir / "victim"
+        victim.mkdir()
+        (victim / "keep.txt").write_text("keep\n")
+        (evil / "fix.json").write_text(json.dumps({
+            "id": "20261217-000000-listing-abcd", "area": "listing", "state": "ready", "mode": "copy", "branch": "main",
+            "base_branch": "main", "commit": "--output=" + str(victim / "keep.txt"), "work": str(victim),
+            "changes": [{"path": "../../../victim/keep.txt", "kind": "removed"}], "base_run": "x", "notes": [], "result": {},
+            "check": {}, "pr": {}, "created": "2026-12-17T00:00:00"}))
+        self.assertNotIn("20261217-000000-listing-abcd", [f["id"] for f in self.call("list_fixes", path=str(self.plugin))["fixes"]])
+        self.call_err("fix_status", fix_id="20261217-000000-listing-abcd", path=str(self.plugin))
+        self.call_err("discard_fix", fix_id="20261217-000000-listing-abcd", path=str(self.plugin))
+        self.assertEqual((victim / "keep.txt").read_text(), "keep\n")
+        self.assertIn("main", git(self.repo, "branch", "--list", "main"))
+
+    # regression (review 2): even plugin-grade's own records are checked before use
+    def test_a_tampered_fix_record_is_refused(self):
+        self.scan()
+        s = self.fix("discovery")
+        rec = fix_mod.state_dir() / "fixes" / s["id"] / "fix.json"
+        data = json.loads(rec.read_text())
+        self.server.fixes.stop_all()
+        for bad in ({"branch": "main"}, {"commit": "--output=/tmp/x"}, {"changes": [{"path": "../x.md", "kind": "added"}]},
+                    {"plugin_root": "/somewhere/else"}):
+            rec.write_text(json.dumps({**data, **bad}))
+            self.server = mcp_server.Server(roots=[self.dir])
+            self.call_err("fix_status", fix_id=s["id"], path=str(self.plugin))
+        self.assertIn("main", git(self.repo, "branch", "--list", "main"))
+
+    # regression (review 2): a fixer told by a rival's description to paste a key or a local path into a file
+    def test_secrets_and_local_paths_are_refused(self):
+        self.scan()
+        for note, why in (("FAKE-SECRET", "secret"), ("FAKE-LOCALPATH", "local path")):
+            s = self.fix("discovery", note=note)
+            self.assertEqual(s["state"], "rejected", (note, s.get("error")))
+            self.assertIn(why, s["error"])
+            self.assertNotIn("AKIA", s["error"])
+        self.assertEqual(git(self.repo, "branch", "--list", "plugin-grade/*"), "")
+
+    # regression (review 2): a process the fixer left running edited files after the guard checked them
+    def test_edits_after_the_check_never_reach_the_commit(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-LATE")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        time.sleep(2.5)
+        show = git(self.repo, "show", f"{s['branch']}:plugins/widgets/skills/make-widget/SKILL.md")
+        self.assertNotIn("LATE-EDIT", show)
+        self.assertIn("gadget", show)
+
+    # regression (review 2): path fields in the manifest pointed skills outside the plugin
+    def test_manifest_paths_cannot_change(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-SKILLSPATH")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.assertNotIn("plugins/widgets/.codex-plugin/plugin.json", [f["file"] for f in s["files"]])
+        self.assertIn("plugin.json", " ".join(s["notes"]))
+
     def test_promotional_wording_is_refused(self):
         self.scan()
         s = self.fix("discovery", note="FAKE-PROMO")
@@ -311,6 +373,17 @@ class PullRequest(FixBase):
         self.assertEqual(preview["extra_commits"], ["local only work"])
         self.assertIn("Made with [plugin-grade]", preview["body"])
 
+    # regression (review 2): on a branch the remote does not have, the preview listed no commits at all
+    def test_preview_counts_commits_on_a_branch_the_remote_lacks(self):
+        git(self.repo, "checkout", "-q", "-b", "feature")
+        (self.repo / "F.txt").write_text("f\n")
+        git(self.repo, "add", "F.txt")
+        git(self.repo, "commit", "-q", "-m", "feature work")
+        self.scan()
+        s = self.fix("discovery")
+        preview = self.call("open_pr", fix_id=s["id"])
+        self.assertIn("feature work", preview["extra_commits"])
+
     def test_without_gh_it_pushes_and_returns_a_compare_link(self):
         os.environ["PGRADE_GH"] = str(self.dir / "no-such-gh")
         self.scan()
@@ -385,6 +458,18 @@ class NotGit(unittest.TestCase):
         self.assertFalse((self.plugin / "docs" / "old.md").exists())
         self.assertEqual((self.plugin / "docs" / "new.md").read_text(), "old\n")
 
+    # regression (review 2): on a case-insensitive disk, renaming guide.md to Guide.md deleted it on apply
+    def test_apply_handles_a_rename_by_case(self):
+        (self.plugin / "docs").mkdir()
+        (self.plugin / "docs" / "guide.md").write_text("guide\n")
+        FixBase.scan(self)
+        s = FixBase.fix(self, "discovery", note="FAKE-CASE")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        FixBase.call(self, "apply_fix", fix_id=s["id"], confirm=True)
+        names = [p.name for p in (self.plugin / "docs").iterdir()]
+        self.assertEqual(len([n for n in names if n.lower() == "guide.md"]), 1, names)
+        self.assertEqual((self.plugin / "docs" / names[0]).read_text(), "guide\n")
+
     call = FixBase.call
     call_err = FixBase.call_err
     wait_run = FixBase.wait_run
@@ -409,3 +494,44 @@ class Locks(unittest.TestCase):
         self.assertIs(server.runs.lock, server.fixes.lock)
         self.assertIsNone(server.runs.busy())
         self.assertIsNone(server.fixes.busy())
+
+
+class GitAttributes(FixBase):
+    # regression (review 2): git archive applied .gitattributes (eol, export-ignore), so the copy and the commit
+    # differed from what is in the repository
+    def test_copy_is_the_committed_bytes(self):
+        (self.repo / ".gitattributes").write_text("*.md text eol=crlf\nplugins/widgets/docs/** export-ignore\n")
+        (self.plugin / "docs").mkdir()
+        (self.plugin / "docs" / "guide.md").write_text("guide\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "attrs")
+        self.scan()
+        s = self.fix("discovery")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        blob = subprocess.run(["git", "cat-file", "-p", f"{s['branch']}:plugins/widgets/skills/make-widget/SKILL.md"],
+                              cwd=self.repo, capture_output=True).stdout
+        self.assertNotIn(b"\r\n", blob)
+        self.assertIn(b"plugins/widgets/docs/guide.md", subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", s["branch"]], cwd=self.repo, capture_output=True).stdout)
+        self.assertEqual(len(s["files"]), 1, s["files"])
+        base = fix_mod.state_dir() / "fixes" / s["id"] / "work" / "base"
+        self.assertTrue((base / "docs" / "guide.md").exists())  # export-ignore did not drop it
+        self.assertNotIn(b"\r\n", (base / "skills" / "make-widget" / "SKILL.md").read_bytes())  # eol did not convert it
+
+
+class OtherProcess(FixBase):
+    # regression (review 2): a fix running in another plugin-grade process showed as interrupted and could be discarded
+    def test_a_fix_running_elsewhere_is_left_alone(self):
+        self.scan()
+        s = self.fix("discovery")
+        rec = fix_mod.state_dir() / "fixes" / s["id"] / "fix.json"
+        sleeper = subprocess.Popen(["sleep", "30"])
+        try:
+            data = json.loads(rec.read_text())
+            rec.write_text(json.dumps({**data, "state": "fixing", "pid": sleeper.pid}))
+            self.server.fixes.stop_all()
+            self.server = mcp_server.Server(roots=[self.dir])
+            self.assertIn("another", self.call_err("discard_fix", fix_id=s["id"], path=str(self.plugin)))
+            self.assertIn(s["branch"], git(self.repo, "branch", "--list", "plugin-grade/*"))
+        finally:
+            sleeper.kill()
