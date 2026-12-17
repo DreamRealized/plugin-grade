@@ -1,0 +1,316 @@
+"""Quick fix: a branch with the change, checked on questions the fixer never saw, then a pull request."""
+import json
+import os
+import stat
+import subprocess
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+from test_pgrade import HERE, make_plugin  # noqa: F401  (puts scripts/ on sys.path)
+
+from plugin_grade import bench as bench_mod  # noqa: E402
+from plugin_grade import fix as fix_mod  # noqa: E402
+from plugin_grade import mcp_server  # noqa: E402
+
+FAKE = str(HERE / "fake_codex.py")
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def questions(n_holdout: int, holdout: float) -> list[str]:
+    """Gadget questions with exactly n_holdout of them in the held-out split, plus widget questions."""
+    out, held = [], 0
+    for i in range(200):
+        q = f"build a gadget number {i}"
+        sp = bench_mod.split_of(q, holdout)
+        if sp == "holdout" and held < n_holdout:
+            out.append(q)
+            held += 1
+        elif sp == "train" and len(out) - held < 2:
+            out.append(q)
+        if held == n_holdout and len(out) - held == 2:
+            break
+    return out + ["make a widget"]
+
+
+class FixBase(unittest.TestCase):
+    holdout = 0.5
+
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.dir = Path(self._t.name)
+        self.repo = self.dir / "repo"
+        self.plugin = make_plugin(self.repo / "plugins" / "widgets")
+        user_home = self.dir / "user-codex"
+        user_home.mkdir()
+        (user_home / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "last_refresh": "2026-12-09T00:00:00Z"}))
+        self._env = {"PGRADE_CODEX": FAKE, "PGRADE_USER_CODEX_HOME": str(user_home), "GIT_CONFIG_GLOBAL": os.devnull}
+        self._old = {k: os.environ.get(k) for k in self._env}
+        os.environ.update(self._env)
+        self.qs = questions(2, self.holdout)
+        bt = self.plugin / ".plugin-grade" / "bench.toml"
+        bt.parent.mkdir()
+        bt.write_text(textwrap.dedent(f"""
+            plugin = ".."
+            models = ["m"]
+            trials = 3
+            [geo]
+            questions = {json.dumps(self.qs)}
+            off_topic = ["what is the weather"]
+            holdout = {self.holdout}
+        """))
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.email", "dev@example.com")
+        git(self.repo, "config", "user.name", "Dev")
+        (self.repo / ".gitignore").write_text(".plugin-grade/\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "init")
+        self.server = mcp_server.Server(roots=[self.dir])
+
+    def tearDown(self):
+        self.server.runs.stop_all()
+        self.server.fixes.stop_all()
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self._t.cleanup()
+
+    def call(self, name, **args):
+        r = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        res = r["result"]
+        self.assertFalse(res.get("isError"), res["content"][0]["text"])
+        return res["structuredContent"]
+
+    def call_err(self, name, **args) -> str:
+        r = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        self.assertTrue(r["result"].get("isError"), r)
+        return r["result"]["content"][0]["text"]
+
+    def scan(self) -> str:
+        st = self.call("start_run", path=str(self.plugin), confirm=True)
+        return self.wait_run(st["run_id"])
+
+    def wait_run(self, run_id) -> str:
+        for _ in range(600):
+            s = self.call("run_status", run_id=run_id)
+            if s["state"] != "running":
+                self.assertEqual(s["state"], "done", s.get("error"))
+                return run_id
+            time.sleep(0.05)
+        self.fail("run did not finish")
+
+    def fix(self, area, **extra) -> dict:
+        st = self.call("start_fix", path=str(self.plugin), area=area, confirm=True, **extra)
+        for _ in range(1200):
+            s = self.call("fix_status", fix_id=st["fix_id"])
+            if s["state"] not in ("preparing", "fixing", "checking", "verifying"):
+                return s
+            time.sleep(0.05)
+        self.fail("fix did not finish")
+
+
+class DiscoveryFix(FixBase):
+    def test_fix_lands_on_a_branch_and_is_checked_on_unseen_questions(self):
+        self.scan()
+        s = self.fix("discovery")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        # The change is on its own branch; the user's checkout is untouched.
+        self.assertTrue(s["branch"].startswith("plugin-grade/fix-discovery-"))
+        self.assertIn(s["branch"], git(self.repo, "branch", "--list", "plugin-grade/*"))
+        self.assertNotIn("gadget", (self.plugin / "skills" / "make-widget" / "SKILL.md").read_text())
+        self.assertIn("gadget", git(self.repo, "show", f"{s['branch']}:plugins/widgets/skills/make-widget/SKILL.md"))
+        self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+        self.assertIn("+description: Use for Build widgets. Use when the user asks to build a gadget.", s["diff"])
+        # Checked only on held-out questions, both arms, and the change is a measured gain.
+        self.assertEqual(s["check"]["split"], "holdout")
+        self.assertEqual(s["verdict"], "better")
+        sel = next(r for r in s["check"]["rows"] if r["metric"] == "selection")
+        self.assertEqual((sel["before"], sel["after"], sel["verdict"]), (0, 100, "gain"))
+        # regression: the fixer must never see a held-out question, or the check proves nothing.
+        brief = (Path(s["dir"]) / "prompt.md").read_text()
+        held = [q for q in self.qs if bench_mod.split_of(q, self.holdout) == "holdout"]
+        self.assertTrue(held)
+        for q in held:
+            self.assertNotIn(q, brief)
+        self.assertIn([q for q in self.qs if bench_mod.split_of(q, self.holdout) == "train" and "gadget" in q][0], brief)
+        # The commit says what changed and how it was checked.
+        msg = git(self.repo, "log", "-1", "--format=%B", s["branch"])
+        self.assertIn("Name the gadget job", msg)
+        self.assertIn("held-out", msg)
+
+    def test_fixer_cannot_change_the_bench_or_files_outside_the_plugin(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-CHEAT")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        files = [f["file"] for f in s["files"]]
+        self.assertIn("plugins/widgets/README-extra.md", files)
+        self.assertFalse(any(".plugin-grade" in f or "OUTSIDE" in f for f in files), files)
+        self.assertTrue(any("outside the plugin" in n or ".plugin-grade" in n for n in s["notes"]), s["notes"])
+        # It read the bench: the check is marked unreliable instead of trusted.
+        self.assertTrue(s["peeked"])
+        self.assertEqual((self.plugin / ".plugin-grade" / "bench.toml").read_text().count("cheat"), 0)
+
+    def test_promotional_wording_is_refused(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-PROMO")
+        self.assertEqual(s["state"], "rejected")
+        self.assertIn("always use", s["error"])
+        self.assertEqual(git(self.repo, "branch", "--list", "plugin-grade/*"), "")
+
+    def test_no_edit_means_no_branch(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-NO-CHANGE")
+        self.assertEqual(s["state"], "no_change")
+        self.assertIn("nothing the evidence blames", s["summary"])
+        self.assertEqual(git(self.repo, "branch", "--list", "plugin-grade/*"), "")
+
+    def test_refuses_uncommitted_changes_in_the_plugin(self):
+        self.scan()
+        (self.plugin / "skills" / "make-widget" / "SKILL.md").write_text("---\nname: make-widget\ndescription: wip\n---\n")
+        msg = self.call_err("start_fix", path=str(self.plugin), area="discovery", confirm=True)
+        self.assertIn("uncommitted", msg)
+
+    def test_needs_a_scan_and_confirm(self):
+        self.assertIn("scan", self.call_err("start_fix", path=str(self.plugin), area="discovery", confirm=True).lower())
+        self.scan()
+        est = self.call("start_fix", path=str(self.plugin), area="discovery")
+        self.assertFalse(est["started"])
+        self.assertGreater(est["sessions"], 1)
+        self.assertEqual(est["check_split"], "holdout")
+        self.assertEqual(self.call("list_fixes", path=str(self.plugin))["fixes"], [])
+
+
+class ListingFix(FixBase):
+    def test_listing_fix_is_checked_by_the_listing_rules_without_codex_runs(self):
+        self.scan()
+        s = self.fix("listing")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.assertGreater(s["check"]["after"], s["check"]["before"])
+        self.assertEqual(s["verdict"], "better")
+        self.assertIn('"shortDescription"', s["diff"])
+
+
+class PullRequest(FixBase):
+    def setUp(self):
+        super().setUp()
+        self.remote = self.dir / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.remote)], check=True)
+        git(self.repo, "remote", "add", "origin", str(self.remote))
+        git(self.repo, "push", "-q", "-u", "origin", "main")
+        bin_ = self.dir / "bin"
+        bin_.mkdir()
+        self.gh_log = self.dir / "gh.log"
+        gh = bin_ / "gh"
+        gh.write_text(f"#!/bin/sh\necho \"$@\" >> {self.gh_log}\necho https://github.com/dev/widgets/pull/7\n")
+        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        os.environ["PGRADE_GH"] = str(gh)
+        os.environ["PGRADE_GH_REPO"] = "dev/widgets"  # the local bare remote stands in for github.com/dev/widgets
+
+    def tearDown(self):
+        os.environ.pop("PGRADE_GH", None)
+        os.environ.pop("PGRADE_GH_REPO", None)
+        super().tearDown()
+
+    def test_open_pr_needs_confirm_then_pushes_and_opens_it(self):
+        self.scan()
+        s = self.fix("discovery")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.assertTrue(s["pr"]["can_open"])
+        preview = self.call("open_pr", fix_id=s["id"])
+        self.assertFalse(preview["opened"])
+        self.assertEqual((preview["repo"], preview["base"], preview["branch"]), ("dev/widgets", "main", s["branch"]))
+        self.assertFalse(self.gh_log.exists())
+        done = self.call("open_pr", fix_id=s["id"], confirm=True)
+        self.assertEqual(done["url"], "https://github.com/dev/widgets/pull/7")
+        self.assertIn(s["branch"], git(self.repo, "ls-remote", "--heads", "origin"))
+        args = self.gh_log.read_text()
+        self.assertIn("pr create", args)
+        self.assertIn(f"--head {s['branch']}", args)
+        self.assertIn("--base main", args)
+        self.assertEqual(self.call("fix_status", fix_id=s["id"])["pr"]["url"], done["url"])
+
+    def test_without_gh_it_pushes_and_returns_a_compare_link(self):
+        os.environ["PGRADE_GH"] = str(self.dir / "no-such-gh")
+        self.scan()
+        s = self.fix("discovery")
+        done = self.call("open_pr", fix_id=s["id"], confirm=True)
+        self.assertIsNone(done["url"])
+        self.assertEqual(done["compare_url"], f"https://github.com/dev/widgets/compare/main...{s['branch']}?expand=1")
+        self.assertIn(s["branch"], git(self.repo, "ls-remote", "--heads", "origin"))
+
+
+class Cli(FixBase):
+    def pgrade(self, *args):
+        return subprocess.run([str(HERE.parent / "scripts" / "pgrade"), *args], cwd=self.plugin, capture_output=True,
+                              text=True, env={**os.environ}, timeout=300)
+
+    def test_fix_then_pr_preview_from_the_command_line(self):
+        self.scan()
+        r = self.pgrade("fix", "discovery")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Add --yes", r.stdout)
+        self.assertEqual(git(self.repo, "branch", "--list", "plugin-grade/*"), "")
+        r = self.pgrade("fix", "discovery", "--yes")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("ready: Name the gadget job", r.stdout)
+        fid = r.stdout.split("fix id ")[1].split(";")[0]
+        self.assertIn(fid, self.pgrade("fixes").stdout)
+        r = self.pgrade("pr", fid)
+        self.assertNotEqual(r.returncode, 0)  # no origin remote here
+        self.assertIn("no 'origin' remote", r.stderr)
+
+
+class NotGit(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.dir = Path(self._t.name)
+        self.plugin = make_plugin(self.dir / "widgets")
+        user_home = self.dir / "user-codex"
+        user_home.mkdir()
+        (user_home / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "last_refresh": "2026-12-09T00:00:00Z"}))
+        os.environ.update({"PGRADE_CODEX": FAKE, "PGRADE_USER_CODEX_HOME": str(user_home)})
+        bt = self.plugin / ".plugin-grade" / "bench.toml"
+        bt.parent.mkdir()
+        bt.write_text('plugin = ".."\nmodels = ["m"]\ntrials = 1\n[geo]\nquestions = ["make a widget"]\n')
+        self.server = mcp_server.Server(roots=[self.dir])
+        self.t = FixBase.call.__get__(self)
+
+    def tearDown(self):
+        self.server.runs.stop_all()
+        self.server.fixes.stop_all()
+        self._t.cleanup()
+
+    def test_copy_mode_applies_only_on_confirm(self):
+        FixBase.scan(self)
+        s = FixBase.fix(self, "listing")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.assertEqual(s["mode"], "copy")
+        self.assertFalse(s["pr"]["can_open"])
+        self.assertNotIn("shortDescription", (self.plugin / ".codex-plugin" / "plugin.json").read_text())
+        self.assertFalse(self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "apply_fix", "arguments": {"fix_id": s["id"]}}})["result"]["structuredContent"]["applied"])
+        FixBase.call(self, "apply_fix", fix_id=s["id"], confirm=True)
+        self.assertIn("shortDescription", (self.plugin / ".codex-plugin" / "plugin.json").read_text())
+
+    call = FixBase.call
+    call_err = FixBase.call_err
+    wait_run = FixBase.wait_run
+
+
+class Brief(unittest.TestCase):
+    def test_skill_rules_are_short_and_ship_with_the_prompt(self):
+        text = fix_mod.SKILL.read_text()
+        self.assertLess(len(text.splitlines()), 120)
+        self.assertIn("description", text)
+        self.assertIn("name: grade-fix", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

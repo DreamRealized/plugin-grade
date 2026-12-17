@@ -74,7 +74,12 @@ class ProtocolTests(Base):
     def test_tool_list_and_annotations(self):
         tools = {t["name"]: t for t in self.rpc("tools/list")["result"]["tools"]}
         self.assertEqual(set(tools), {"doctor", "list_plugins", "inspect_plugin", "load_bench", "save_bench", "estimate", "start_run",
-                                      "run_status", "stop_run", "list_runs", "show_report", "compare_runs", "get_trial"})
+                                      "run_status", "stop_run", "list_runs", "show_report", "compare_runs", "get_trial",
+                                      "start_fix", "fix_status", "stop_fix", "list_fixes", "open_pr", "apply_fix", "discard_fix"})
+        for name in ("fix_status", "list_fixes"):
+            self.assertTrue(tools[name]["annotations"]["readOnlyHint"], name)
+        for name in ("open_pr", "start_fix"):
+            self.assertTrue(tools[name]["annotations"]["openWorldHint"], name)
         for name in ("doctor", "inspect_plugin", "load_bench", "estimate", "run_status", "list_runs", "show_report",
                      "compare_runs", "get_trial"):
             self.assertTrue(tools[name]["annotations"]["readOnlyHint"], name)

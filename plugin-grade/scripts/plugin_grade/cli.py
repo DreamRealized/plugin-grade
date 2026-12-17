@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from . import bench as bench_mod
+from . import fix as fix_mod
 from . import evidence as evidence_mod
 from . import lint as lint_mod
 from . import plugin as plugin_mod
@@ -175,6 +176,63 @@ def cmd_compare(a) -> int:
     return 0
 
 
+def cmd_fix(a) -> int:
+    from . import fix as fix_mod
+    bp = find_bench(a.bench)
+    b = bench_mod.load(bp)
+    run = find_run(bp, a.run)
+    job = fix_mod.FixJob(b, find_codex(), a.area, run, note=a.note or "", model=a.model)
+    est = job.estimate()
+    print(f"Quick fix ({a.area}) from run {run.name}: Codex ({est['fixer_model']}) edits the plugin on "
+          f"{est['branch'] or 'a private copy'}, then {est['check_sessions']} sessions check it on {est['check_split']} "
+          f"questions; about {est['minutes']} min.")
+    if est["seen_questions"]:
+        print("note: the bench has no held-out questions (geo.holdout), so the check reuses questions the fixer saw.")
+    if not a.yes:
+        print("Add --yes to start.")
+        return 0
+    job.add_log = lambda line, _orig=job.add_log: (_orig(line), print(line))  # noqa: E731
+    job.dir.mkdir(parents=True, exist_ok=True)
+    job.save()
+    job._main()
+    st = job.status()
+    print(f"\n{st['state']}: {st['title'] or st['summary']}")
+    if st["state"] == "ready":
+        print(job.check_text())
+        for f in st["files"]:
+            print(f"  {f['file']} +{f['added']} -{f['removed']}")
+        print(f"fix id {job.id}" + (f"; branch {job.branch}. Open a pull request: pgrade pr {job.id} --yes" if job.branch else
+                                     f"; apply it: pgrade apply {job.id} --yes"))
+    return 0 if st["state"] in ("ready", "no_change") else 1
+
+
+def cmd_pr(a) -> int:
+    from . import fix as fix_mod
+    b = bench_mod.load(find_bench(a.bench))
+    job = fix_mod.restore(b, a.fix_id)
+    try:
+        r = job.apply(a.yes) if a.cmd == "apply" else job.open_pr(a.yes)
+    except fix_mod.FixError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if a.cmd == "apply":
+        print(("applied: " if r["applied"] else "would copy (add --yes): ") + ", ".join(r["files"]))
+    elif not r["opened"]:
+        print(f"Would push {r['branch']} to {r['remote']} and open a pull request into {r['base']}"
+              f"{' on ' + r['repo'] if r.get('repo') else ''}: \"{r['title']}\". Add --yes.")
+    else:
+        print(r.get("url") or r.get("compare_url") or "pushed")
+    return 0
+
+
+def cmd_fixes(a) -> int:
+    from . import fix as fix_mod
+    for f in fix_mod.listed(bench_mod.load(find_bench(a.bench))):
+        print(f"{f['id']}  {f['state']:<9} {f.get('verdict') or '':<7} {f.get('branch') or 'copy'}  "
+              f"{(f.get('result') or {}).get('title', '')}  {(f.get('pr') or {}).get('url') or ''}")
+    return 0
+
+
 def cmd_runs(a) -> int:
     runs = find_bench(a.bench).parent / "runs"
     for d in sorted(runs.glob("*")):
@@ -230,6 +288,7 @@ def cmd_serve(a) -> int:
         print("stopping...", flush=True)
     finally:
         server.runs.stop_all()
+        server.fixes.stop_all()
         http.shutdown()
     return 0
 
@@ -266,6 +325,18 @@ def main(argv=None) -> int:
     s.add_argument("before")
     s.add_argument("after", nargs="?", default="latest")
     sub.add_parser("runs", help="list finished runs")
+    s = sub.add_parser("fix", help="Quick fix: Codex edits the plugin on a new branch, checked on held-out questions")
+    s.add_argument("area", choices=["listing", "discovery", "recommend", "benchmark"])
+    s.add_argument("--run", default="latest", help="the scan to fix from (default the latest)")
+    s.add_argument("--note", help="a hint for the fixer")
+    s.add_argument("--model", help="the bench model that writes the fix (default the first)")
+    s.add_argument("--yes", action="store_true")
+    for name, what in (("pr", "push a ready fix and open a pull request with gh"),
+                       ("apply", "copy a ready fix into a plugin that is not in git")):
+        s = sub.add_parser(name, help=what)
+        s.add_argument("fix_id")
+        s.add_argument("--yes", action="store_true")
+    sub.add_parser("fixes", help="list fixes")
     s = sub.add_parser("mcp", help="run as an MCP server on stdio (for Codex and other MCP clients)")
     s.add_argument("--root", action="append", default=[], help="folder with your plugins (repeatable; default: current folder)")
     s = sub.add_parser("serve", help="run the MCP server over HTTP on 127.0.0.1 for the web app")
@@ -279,7 +350,8 @@ def main(argv=None) -> int:
     try:
         return {"doctor": cmd_doctor, "inspect": cmd_inspect, "validate": cmd_validate, "lint": cmd_lint, "estimate": cmd_estimate,
                 "run": cmd_run, "report": cmd_report, "evidence": cmd_evidence, "compare": cmd_compare,
-                "runs": cmd_runs, "mcp": cmd_mcp, "serve": cmd_serve}[a.cmd](a)
-    except (bench_mod.BenchError, plugin_mod.PluginError, CodexError, FileNotFoundError) as e:
+                "runs": cmd_runs, "mcp": cmd_mcp, "serve": cmd_serve, "fix": cmd_fix, "pr": cmd_pr, "apply": cmd_pr,
+                "fixes": cmd_fixes}[a.cmd](a)
+    except (bench_mod.BenchError, plugin_mod.PluginError, CodexError, FileNotFoundError, fix_mod.FixError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

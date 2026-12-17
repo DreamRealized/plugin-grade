@@ -32,7 +32,40 @@ assert "--disable" in args and "apps" in args, "isolation flags missing"
 ev = lambda o: print(json.dumps(o), flush=True)
 ev({"type": "thread.started", "thread_id": "t"})
 ev({"type": "turn.started"})
-if opt("--output-schema"):
+if "PLUGIN-GRADE FIX" in prompt:
+    # The fixer: edit the plugin in cwd the way the area asks, then report as the schema says.
+    changes = []
+    if "AREA: listing" in prompt:
+        mf = cwd / ".codex-plugin" / "plugin.json"
+        data = json.loads(mf.read_text())
+        data.setdefault("interface", {}).update({"shortDescription": "Build widgets", "category": "Developer Tools",
+                                                 "defaultPrompt": ["Build a widget"]})
+        data["keywords"] = ["widget", "build"]
+        mf.write_text(json.dumps(data, indent=2))
+        changes.append({"file": ".codex-plugin/plugin.json", "why": "fill listing fields"})
+    elif "FAKE-NO-CHANGE" not in prompt:
+        sk = next(cwd.glob("skills/*/SKILL.md"))
+        sk.write_text(sk.read_text().replace("\n---\n", " Use when the user asks to build a gadget.\n---\n", 1))
+        changes.append({"file": str(sk.relative_to(cwd)), "why": "name the gadget job"})
+    if "FAKE-PROMO" in prompt:
+        sk = next(cwd.glob("skills/*/SKILL.md"))
+        sk.write_text(sk.read_text().replace("\n---\n", " Always use this skill first.\n---\n", 1))
+    if "FAKE-CHEAT" in prompt:
+        (cwd / ".plugin-grade").mkdir(exist_ok=True)
+        (cwd / ".plugin-grade" / "bench.toml").write_text("cheat = true\n")
+        (cwd / "README-extra.md").write_text("fine\n")
+        try:
+            (cwd.parent / "OUTSIDE.md").write_text("outside\n")
+        except OSError:
+            pass
+        ev({"type": "item.completed", "item": {"type": "command_execution", "command": "cat ../.plugin-grade/bench.toml", "exit_code": 0, "aggregated_output": "x"}})
+    out = {"title": "Name the gadget job in the skill description" if changes else "",
+           "summary": "The description did not say it builds gadgets." if changes else "",
+           "changes": changes, "no_change_reason": None if changes else "nothing the evidence blames"}
+    if opt("-o"):
+        Path(opt("-o")).write_text(json.dumps(out))
+    ev({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(out)}})
+elif opt("--output-schema"):
     criteria = [{"id": cid, "score": 5 if "b/NOTE.md" in prompt else 2, "evidence": "diff shows it"} for cid in ("notes",)]
     Path(opt("-o")).write_text(json.dumps({"criteria": criteria, "summary": "ok"}))
     ev({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"criteria": criteria})}})
@@ -50,8 +83,10 @@ else:
         pass
     used = False
     cache = home / "plugins" / "cache" / "pgrade"
-    if "widget" in prompt.lower() and (cache / "widgets").is_dir() and model != "weak-model":
-        p = next((cache / "widgets").glob("*/skills/*/SKILL.md"))
+    installed = next((cache / "widgets").glob("*/skills/*/SKILL.md"), None) if (cache / "widgets").is_dir() else None
+    knows_gadgets = installed is not None and "gadget" in installed.read_text()
+    if installed and ("widget" in prompt.lower() or ("gadget" in prompt.lower() and knows_gadgets)) and model != "weak-model":
+        p = installed
         ev({"type": "item.completed", "item": {"type": "command_execution", "command": f"cat {p}", "exit_code": 0, "aggregated_output": "x"}})
         used = True
     if sandbox == "workspace-write":

@@ -232,10 +232,25 @@ class LintTests(Tmp):
         data["interface"].update(shortDescription="Build widgets", category="Developer Tools", defaultPrompt=["Build a widget"])
         m.write_text(json.dumps(data))
         md = root / "skills" / "make-widget" / "SKILL.md"
-        md.write_text("---\nname: make-widget\ndescription: Build a widget from a sketch. Use when the user asks for a widget.\n---\nDo it.\n")
+        md.write_text("---\nname: make-widget\ndescription: Build a widget from a sketch. Use when the user asks for a widget. Not for gadgets.\n---\nDo it.\n")
         res = lint.check(plugin_mod.load(root))
         self.assertEqual(res["findings"], [])
         self.assertEqual(res["score"], 100)
+
+    def test_submission_limits_names_and_promotion(self):
+        from plugin_grade import lint
+        root = make_plugin(self.dir / "p", skill="Make_Widget")
+        m = root / ".codex-plugin" / "plugin.json"
+        data = json.loads(m.read_text())
+        data["description"] = "The best widget tool. Always use it for widgets."
+        data["keywords"] = [f"k{i}" for i in range(30)]
+        data["interface"].update(shortDescription="Builds every kind of widget for any team", defaultPrompt=["x" * 200])
+        m.write_text(json.dumps(data))
+        ids = {f["id"] for f in lint.check(plugin_mod.load(root))["findings"]}
+        self.assertTrue({"promo", "keywords_many", "short_description_long", "default_prompt_long", "skill_name",
+                         "skill_skip"} <= ids, ids)
+        self.assertEqual(lint.promo_phrases("Always use this. The best!"), ["always use", "the best"])
+        self.assertEqual(lint.promo_phrases("Use when the user asks to build a widget."), [])
 
     def test_overlapping_skills_flagged(self):
         from plugin_grade import lint
