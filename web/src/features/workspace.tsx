@@ -159,7 +159,7 @@ export function PluginWorkspace({ path, onDirtyChange }: { path: string; onDirty
             <TabsTrigger value="runs">Runs{runs?.length ? ` (${runs.length})` : ''}</TabsTrigger>
           </TabsList>
           <TabsContent value="overview" className="mt-6">
-            <Overview info={info.data} infoError={info.error} report={all.data} onRun={onRun} running={running} hasBench={!!(bench.geo?.questions.some((q) => q.trim()) || bench.cases?.length)} />
+            <Overview path={path} info={info.data} infoError={info.error} report={all.data} onRun={onRun} hasBench={!!(bench.geo?.questions.some((q) => q.trim()) || bench.cases?.length)} />
           </TabsContent>
           <TabsContent value="discovery" className="mt-6">
             <Discovery {...props} report={geoR.data} reportRun={geoR.run} reportLoading={geoR.loading} />

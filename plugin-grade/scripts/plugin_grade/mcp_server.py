@@ -146,6 +146,9 @@ class ActiveRun:
     def __init__(self, runner: Runner, jobs: list, root: Path):
         self.runner = runner
         self.total = len(jobs)
+        self.kind_totals: dict[str, int] = {}
+        for j in jobs:
+            self.kind_totals[j.kind] = self.kind_totals.get(j.kind, 0) + 1
         self.root = root
         self.id = runner.run_id
         self.state = "running"
@@ -189,8 +192,17 @@ class ActiveRun:
             start = max(0, since - self.log_base)
             lines = self.log[start:]
             cursor = self.log_base + len(self.log)
-            done = len(self.runner.rows)
+        with self.runner.lock:
+            rows = list(self.runner.rows)
+            active = [{"kind": j.kind, "model": j.model.raw, "arm": j.arm, "item": j.item, "text": j.text[:160]}
+                      for j in self.runner.active.values()]
+            judging = dict(self.runner.judging)
+        done = len(rows)
+        areas = {k: {"done": sum(1 for r in rows if r.get("kind") == k), "total": n} for k, n in self.kind_totals.items()}
+        if judging["total"]:
+            areas["judge"] = judging
         return {"run_id": self.id, "run": self.id, "state": self.state, "done": done, "total": self.total,
+                "areas": areas, "active": active,
                 "error": self.error, "log": lines, "cursor": cursor, "started": self.started, "finished": self.finished,
                 "stop_reason": self.runner.stop_reason or None, "path": str(self.root)}
 
@@ -559,8 +571,10 @@ class Server:
             md = report_mod.markdown(summary)
         except Exception as e:  # a summary from an older version must still open
             md = f"(markdown report failed: {e!r})"
-        return md, {"view": "report", "run": d.name, "summary": summary, "runs": runs,
-                    "advice": advice.read_text() if advice.is_file() else None}
+        advice_text = advice.read_text() if advice.is_file() else None
+        summary["grade"] = score_mod.grade(summary)  # older runs have none; the rules may also have changed since
+        return md, {"view": "report", "run": d.name, "summary": summary, "runs": runs, "advice": advice_text,
+                    "public": score_mod.public_summary(summary)}
 
     def t_compare_runs(self, a):
         da, db = self._run_dir(a.get("path"), a.get("before")), self._run_dir(a.get("path"), a.get("after") or "latest")

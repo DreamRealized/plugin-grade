@@ -9,6 +9,8 @@ pnpm install
 pnpm dev            # http://localhost:5173, connects to http://127.0.0.1:8765/mcp
 pnpm build          # type check + bundle into dist/ (what a static host deploys)
 pnpm build:plugin   # bundle into ../plugin-grade/web/dist, served by `pgrade serve`
+pnpm test           # cloud API tests (server/*.test.ts)
+npx tsx server/dev.ts  # page + cloud API with an in-memory store, http://plugin-grade.localhost:8791
 ```
 
 Start the server first: `../plugin-grade/scripts/pgrade serve --root <folder with plugins>`. Open the
@@ -17,4 +19,6 @@ the tokens are kept in localStorage (`src/lib/oauth.ts`).
 
 Layout: `src/lib/mcp.ts` (connection), `src/lib/grade-context.tsx` (run state and polling),
 `src/features/*` (one file per tab), `src/components/*` (shared pieces), `src/components/ui/*`
-(shadcn/ui).
+(shadcn/ui), `src/components/scan/*` (scan screen), `src/lib/cloud.ts` and `src/features/cloud-pages.tsx`
+(saved scans and share links). The cloud API is `api/cloud.ts` (Vercel Function) over `server/` (routes,
+validation, signed cookies, Blob store); see the main README for its environment variables.

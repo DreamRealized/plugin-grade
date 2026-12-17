@@ -1,17 +1,21 @@
+import type React from 'react'
 import { AlertTriangleIcon, CheckCircle2Icon, Loader2Icon } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { PluginInfo, Report } from '@/lib/types'
-import { RunButton, Section, type RunArea } from './shared'
+import { ScanPanel } from '@/components/scan/scan-panel'
+import { SaveToCloud } from '@/components/cloud/save-button'
+import { Section, type RunArea } from './shared'
 import { Headline } from './report-view'
 
-export function Overview({ info, infoError, report, onRun, running, hasBench }: {
+export function Overview({ path, info, infoError, report, onRun, hasBench, actions }: {
+  path: string
+  actions?: React.ReactNode
   info: PluginInfo | null
   infoError: string | null
   report: Report | null
   onRun: RunArea
-  running: boolean
   hasBench: boolean
 }) {
   if (infoError)
@@ -24,15 +28,10 @@ export function Overview({ info, infoError, report, onRun, running, hasBench }: 
   const { listing, plugin } = info
   return (
     <div className="space-y-6">
-      <Section
-        title="Latest scores"
-        description={report ? `Run ${report.run}` : 'Set up the areas, then run them all at once or one by one.'}
-        action={
-          <RunButton busy={running} disabled={!hasBench} onClick={() => onRun({ label: 'Full grade: every area', only: ['geo', 'rec', 'bench'] })}>
-            Run everything
-          </RunButton>
-        }
-      >
+      <ScanPanel path={path} info={info} report={report} canScan={hasBench} actions={actions ?? <SaveToCloud report={report} />}
+        onScan={() => onRun({ label: 'Full scan: every area', only: ['geo', 'rec', 'bench'] })} />
+
+      <Section title="Scores by model" description={report ? `Run ${report.run}` : 'Scan, or run one area from its tab.'}>
         {report ? <Headline summary={report.summary} /> : <p className="text-sm text-muted-foreground">No runs yet.</p>}
         {report?.advice && (
           <div className="mt-4 rounded-lg bg-muted p-4">

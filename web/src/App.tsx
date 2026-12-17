@@ -12,10 +12,25 @@ import { PluginWorkspace } from '@/features/workspace'
 import { GradeProvider } from '@/lib/grade-context'
 import { GradeClient, Redirecting, forgetConnection, initialConnection, mayAutoConnect, saveConnection, type Connection } from '@/lib/mcp'
 import { clearPendingSignIn, pendingSignIn } from '@/lib/oauth'
+import { HistoryPage, SharedPage } from '@/features/cloud-pages'
 
 const LAST = 'plugin-grade.last-plugin'
 
+/** /s/<token> and /history are cloud pages that need no grader on this computer. */
 export default function App() {
+  const path = window.location.pathname.replace(/\/+$/, '')
+  const shared = /^\/s\/([A-Za-z0-9_-]{24})$/.exec(path)
+  const page = shared ? <SharedPage token={shared[1]} /> : path === '/history' ? <HistoryPage /> : null
+  if (!page) return <GraderApp />
+  return (
+    <TooltipProvider delayDuration={200}>
+      {page}
+      <Toaster position="top-center" />
+    </TooltipProvider>
+  )
+}
+
+function GraderApp() {
   const [initial] = useState(initialConnection)
   const [client, setClient] = useState<GradeClient | null>(null)
   const [error, setError] = useState<string | null>(null)

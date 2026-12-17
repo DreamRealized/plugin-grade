@@ -192,6 +192,8 @@ class Runner:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.rows: list[dict] = []
+        self.active: dict[str, Job] = {}  # sessions in flight, by key
+        self.judging = {"done": 0, "total": 0}
         self.target = plugin_mod.load(opts.plugin or bench.plugin)
         self.rivals = [plugin_mod.load(plugin_mod.resolve_ref(r, bench.root)) for r in (bench.geo.competitors if bench.geo else [])]
         names = [self.target.name] + [p.name for p in self.rivals]
@@ -232,11 +234,17 @@ class Runner:
         if self.stop.is_set():
             row["error"] = "skipped: run stopped"
             return row
-        home = homes[job.arm].clone(self.work / "trial-homes" / job.key)
+        with self.lock:
+            self.active[job.key] = job  # the scan screen shows what is running right now
         try:
-            return self._run_in(job, home, row)
+            home = homes[job.arm].clone(self.work / "trial-homes" / job.key)
+            try:
+                return self._run_in(job, home, row)
+            finally:
+                home.discard()
         finally:
-            home.discard()
+            with self.lock:
+                self.active.pop(job.key, None)
 
     def _run_in(self, job: Job, home: Home, row: dict) -> dict:
         ws = self.work / "ws" / job.key
@@ -444,7 +452,13 @@ class Runner:
             if to_judge and not self.stop.is_set():
                 self.log(f"judging {len(to_judge)} attempts with {', '.join(j.raw for j in self.bench.judges)}")
                 judge_mod.write_schema(self.work / "judge-schema.json")
-                self._pool(lambda r: self._judge_safe(r, cases[r["item"]], homes["bare"]), to_judge, lambda r, f: None)
+                self.judging = {"done": 0, "total": len(to_judge)}
+
+                def judged(r, f):
+                    with self.lock:
+                        self.judging["done"] += 1
+
+                self._pool(lambda r: self._judge_safe(r, cases[r["item"]], homes["bare"]), to_judge, judged)
             for r in self.rows:
                 if r["kind"] == "bench" and not r.get("error"):
                     if r.get("failed"):
@@ -473,6 +487,7 @@ class Runner:
         (self.out / "results.partial.jsonl").unlink(missing_ok=True)
         summary = score_mod.summarize(self.rows, meta["models"], self.target.name, self.bench.pass_lines)
         summary["listing"] = lint_mod.check(self.target)
+        summary["grade"] = score_mod.grade(summary)
         summary["meta"] = {k: v for k, v in meta.items() if k != "bench"}
         summary["meta"]["finished"] = datetime.now().isoformat(timespec="seconds")
         summary["meta"]["stopped"] = self.stop.is_set()
