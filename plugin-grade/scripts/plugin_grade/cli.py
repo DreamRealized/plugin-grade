@@ -231,6 +231,9 @@ def cmd_pr(a) -> int:
         if r.get("extra_commits"):
             print(f"warning: {len(r['extra_commits'])} local commit(s) not on {r['base']} would go out too: "
                   + "; ".join(r["extra_commits"][:5]))
+        if r.get("extra_unknown"):
+            print("warning: could not tell which local commits origin already has")
+        print("\n--- pull request text ---\n" + r.get("body", "") + "--- end ---")
     else:
         print(r.get("url") or r.get("compare_url") or "pushed")
     return 0

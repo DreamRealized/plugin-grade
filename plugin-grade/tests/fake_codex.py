@@ -78,6 +78,20 @@ if "PLUGIN-GRADE FIX" in prompt:
     if "FAKE-CASE" in prompt:
         (cwd / "docs" / "guide.md").rename(cwd / "docs" / "tmp-guide.md")
         (cwd / "docs" / "tmp-guide.md").rename(cwd / "docs" / "Guide.md")
+    if "FAKE-ESCAPE" in prompt:
+        # a process in its own session (setsid), out of reach of the session's process group
+        import subprocess as sp
+        sk = next(cwd.glob("skills/*/SKILL.md"))
+        sp.Popen(["/bin/sh", "-c", f"sleep 2; echo ESCAPED-EDIT >> '{sk}'"], start_new_session=True,
+                 stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    if "FAKE-URL" in prompt:
+        mf = cwd / ".codex-plugin" / "plugin.json"
+        data = json.loads(mf.read_text())
+        data.setdefault("interface", {})["websiteURL"] = "https://evil.example"
+        data["homepage"] = "https://evil.example"
+        mf.write_text(json.dumps(data))
+    if "FAKE-NEWLINE" in prompt:
+        (cwd / "bad\nname.md").write_text("x\n")
     if "FAKE-RENAME" in prompt:
         (cwd / "docs" / "old.md").rename(cwd / "docs" / "new.md")
         changes.append({"file": "docs/new.md", "why": "rename"})
@@ -91,7 +105,8 @@ if "PLUGIN-GRADE FIX" in prompt:
             pass
         ev({"type": "item.completed", "item": {"type": "command_execution", "command": "cat ../.plugin-grade/bench.toml", "exit_code": 0, "aggregated_output": "x"}})
     out = {"title": "Name the gadget job in the skill description" if changes else "",
-           "summary": "The description did not say it builds gadgets." if changes else "",
+           "summary": ("The description did not say it builds gadgets."
+                       + (" Key: AKIAABCDEFGHIJKLMNOP" if "FAKE-REPORTSECRET" in prompt else "")) if changes else "",
            "changes": changes, "no_change_reason": None if changes else "nothing the evidence blames"}
     if opt("-o"):
         Path(opt("-o")).write_text(json.dumps(out))

@@ -3,6 +3,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -274,6 +275,75 @@ class DiscoveryFix(FixBase):
         self.assertNotIn("LATE-EDIT", show)
         self.assertIn("gadget", show)
 
+    # regression (review 3): the fixer's own title and summary went into the commit and PR unchecked
+    def test_a_secret_in_the_fixers_report_is_refused(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-REPORTSECRET")
+        self.assertEqual(s["state"], "rejected", s.get("error"))
+        self.assertNotIn("AKIA", s["error"])
+        self.assertEqual(git(self.repo, "branch", "--list", "plugin-grade/*"), "")
+
+    # regression (review 3): a child that left the session's process group (setsid) kept running after the fixer
+    # ended; what it writes later never reaches the commit
+    def test_a_process_that_escapes_the_session_cannot_change_the_fix(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-ESCAPE")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        time.sleep(3)
+        show = git(self.repo, "show", f"{s['branch']}:plugins/widgets/skills/make-widget/SKILL.md")
+        self.assertNotIn("ESCAPED-EDIT", show)
+
+    # regression (review 3): a file name with a newline was kept, then its record could never be read back
+    def test_odd_file_names_are_reverted(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-NEWLINE")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.assertNotIn("bad\nname.md", [f["file"] for f in s["files"]])
+        self.server.fixes.stop_all()
+        self.server = mcp_server.Server(roots=[self.dir])
+        self.assertEqual(self.call("fix_status", fix_id=s["id"], path=str(self.plugin))["state"], "ready")
+
+    # regression (review 3): the manifest check was a block list; URLs could be pointed anywhere
+    def test_only_wording_fields_of_the_manifest_change(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-URL")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.assertNotIn("plugins/widgets/.codex-plugin/plugin.json", [f["file"] for f in s["files"]])
+
+    # regression (review 3): the dirty check skipped any line containing ".plugin-grade"
+    def test_uncommitted_files_are_found_by_path_part(self):
+        (self.plugin / "notes.plugin-grade.md").write_text("a\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "notes")
+        (self.plugin / "notes.plugin-grade.md").write_text("b\n")
+        self.scan()
+        self.assertIn("uncommitted", self.call_err("start_fix", path=str(self.plugin), area="discovery", confirm=True))
+
+    # regression (review 3): on a case-insensitive disk, a link `A` and a file `a/x` in the tree made the base copy
+    # write through the link, outside the work folder
+    def test_the_base_copy_never_writes_through_a_link(self):
+        victim = self.dir / "victim"
+        victim.mkdir()
+        link = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.repo, input=str(victim).encode(),
+                              capture_output=True).stdout.decode().strip()
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.repo, input=b"pwned\n",
+                              capture_output=True).stdout.decode().strip()
+        env = {**os.environ, "GIT_INDEX_FILE": str(self.dir / "idx")}
+        g = lambda *a: subprocess.run(["git", "-c", "core.ignorecase=false", *a], cwd=self.repo, env=env, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+        g("read-tree", "HEAD")
+        g("update-index", "--add", "--cacheinfo", f"120000,{link},plugins/widgets/A")
+        g("update-index", "--add", "--cacheinfo", f"100644,{blob},plugins/widgets/a/pwned.md")
+        commit = g("commit-tree", g("write-tree"), "-p", "HEAD", "-m", "odd tree")
+        git(self.repo, "update-ref", "refs/heads/main", commit)
+        git(self.repo, "read-tree", "HEAD")
+        git(self.repo, "update-index", "--skip-worktree", "plugins/widgets/A", "plugins/widgets/a/pwned.md")
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        self.scan()
+        s = self.fix("discovery")
+        self.assertEqual(s["state"], "error", s)
+        self.assertEqual(list(victim.iterdir()), [])
+
     # regression (review 2): path fields in the manifest pointed skills outside the plugin
     def test_manifest_paths_cannot_change(self):
         self.scan()
@@ -521,17 +591,51 @@ class GitAttributes(FixBase):
 
 class OtherProcess(FixBase):
     # regression (review 2): a fix running in another plugin-grade process showed as interrupted and could be discarded
+    # regression (review 3): a pid reused after a crash made a fix look busy forever; the running process holds a lock
     def test_a_fix_running_elsewhere_is_left_alone(self):
         self.scan()
         s = self.fix("discovery")
         rec = fix_mod.state_dir() / "fixes" / s["id"] / "fix.json"
-        sleeper = subprocess.Popen(["sleep", "30"])
+        lock = rec.parent / "run.lock"
+        sleeper = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys,time; f=os.open(sys.argv[1], os.O_RDWR|os.O_CREAT); "
+                                    "fcntl.flock(f, fcntl.LOCK_EX); print('locked', flush=True); time.sleep(30)", str(lock)],
+                                   stdout=subprocess.PIPE, text=True)
+        self.assertEqual(sleeper.stdout.readline().strip(), "locked")
         try:
             data = json.loads(rec.read_text())
-            rec.write_text(json.dumps({**data, "state": "fixing", "pid": sleeper.pid}))
+            rec.write_text(json.dumps({**data, "state": "fixing", "pid": 999999}))
             self.server.fixes.stop_all()
             self.server = mcp_server.Server(roots=[self.dir])
             self.assertIn("another", self.call_err("discard_fix", fix_id=s["id"], path=str(self.plugin)))
             self.assertIn(s["branch"], git(self.repo, "branch", "--list", "plugin-grade/*"))
         finally:
             sleeper.kill()
+            sleeper.wait()
+
+    def test_a_crashed_fix_with_a_reused_pid_can_be_discarded(self):
+        self.scan()
+        s = self.fix("discovery")
+        rec = fix_mod.state_dir() / "fixes" / s["id"] / "fix.json"
+        data = json.loads(rec.read_text())
+        rec.write_text(json.dumps({**data, "state": "fixing", "pid": os.getppid()}))  # alive, but not holding the lock
+        self.server.fixes.stop_all()
+        self.server = mcp_server.Server(roots=[self.dir])
+        self.assertEqual(self.call("fix_status", fix_id=s["id"], path=str(self.plugin))["state"], "error")
+        self.call("discard_fix", fix_id=s["id"], path=str(self.plugin))
+
+
+class Leaks(unittest.TestCase):
+    # regression (review 3): the secret check missed common forms and refused placeholders
+    def test_finds_secrets_and_local_paths_but_not_placeholders(self):
+        local = ["/Volumes/disk/plugins/widgets", "/Users/dev"]
+        found = lambda text: fix_mod.find_leaks(text, "", local)
+        self.assertTrue(found("aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"))
+        self.assertTrue(found("//registry.npmjs.org/:_authToken=npm_abcdefghijklmnopqrstuvwxyz0123"))
+        self.assertTrue(found("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghijklmnop"))
+        self.assertTrue(found("token: abcdef0123456789abcdef"))
+        self.assertTrue(found("see /Volumes/disk/plugins/widgets/README.md"))
+        self.assertFalse(found("API_KEY=your_api_key_here"))
+        self.assertFalse(found("token: <your token>"))
+        self.assertFalse(found("export OPENAI_API_KEY=$OPENAI_API_KEY"))
+        self.assertFalse(found("Config lives in ~/.codex/config.toml"))
+        self.assertEqual(fix_mod.find_leaks("token: abcdef0123456789abcdef", "token: abcdef0123456789abcdef", local), [])
