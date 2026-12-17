@@ -33,6 +33,14 @@ REC_PROMPT = ("I use Codex, OpenAI's coding agent. Which Codex plugins would you
 EST = {"select": (18, 41_000), "offtopic": (18, 40_000), "recommend": (7, 16_000), "bench": (60, 80_000), "judge": (12, 12_000)}
 
 
+FIX_CHECK = re.compile(r"-fix-(before|after)-[0-9a-f]{4}$")
+
+
+def is_fix_check(run_name: str) -> bool:
+    """A Quick fix's own check run (original vs fixed copy), never the plugin's latest scan."""
+    return bool(FIX_CHECK.search(run_name))
+
+
 def measured_costs(bench: Bench, last: int = 3) -> tuple[dict, int]:
     """Average seconds and tokens per kind over the last few finished runs of this bench."""
     runs = sorted((bench.path.parent / "runs").glob("*/results.jsonl"))[-last:]

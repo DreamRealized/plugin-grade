@@ -39,6 +39,7 @@ from . import checks as checks_mod
 from . import fix as fix_mod
 from .checks import SECRET_DIRS
 from .codexenv import AuthBridge, CodexError, feature_names, find_codex, isolation_flags, user_codex_home
+from . import runner as runner_mod
 from .runner import Options, Runner, estimate, plan
 
 VERSION = "0.2.0"
@@ -360,9 +361,10 @@ class Server:
         runs = self._runs_dir(path)
         finished = sorted((d for d in runs.glob("*") if (d / "summary.json").is_file()), key=lambda d: d.name) if runs.is_dir() else []
         if ref in (None, "", "latest"):
-            if not finished:
-                raise ToolError(f"no runs yet in {runs}. Start one with start_run.")
-            return finished[-1]
+            scans = [d for d in finished if not runner_mod.is_fix_check(d.name)]  # regression: fix checks ran on a copy
+            if not scans:
+                raise ToolError(f"no scans yet in {runs}. Start one with start_run.")
+            return scans[-1]
         if not isinstance(ref, str) or not RUN_NAME.match(ref) or ref in (".", ".."):
             raise ToolError(f"run: {ref!r} is not a run name; use a name from list_runs")
         d = runs / ref
@@ -671,7 +673,8 @@ class Server:
             out.append({"run": d.name, "target": m.get("target"), "version": m.get("target_version"), "hash": m.get("target_hash"),
                         "models": m.get("models", []), "jobs": m.get("jobs"), "started": m.get("started"),
                         "finished": m.get("finished"), "stopped": m.get("stopped", False), "tag": (m.get("options") or {}).get("tag", ""),
-                        "areas": (m.get("options") or {}).get("only", []), "errors": len(s.get("errors", []))})
+                        "areas": (m.get("options") or {}).get("only", []), "errors": len(s.get("errors", [])),
+                        "fix_check": runner_mod.is_fix_check(d.name)})
         return f"{len(out)} run(s)", {"runs": out}
 
     def t_show_report(self, a):

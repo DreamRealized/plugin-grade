@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { Bench, ModelInfo } from '@/lib/types'
+import { UsageDataSwitch } from '@/components/usage/usage-data'
 import { PASS_DEFAULTS, Section, type SetBench } from './shared'
 
 // The efforts bench.toml accepts (bench.py EFFORTS); Codex's model list can name more.
@@ -78,6 +79,9 @@ export function Settings({ bench, setBench, models }: { bench: Bench; setBench: 
             </Field>
           ))}
         </div>
+      </Section>
+      <Section title="Usage data" description="Helps us see what works and fix what breaks. Change it any time.">
+        <UsageDataSwitch />
       </Section>
     </div>
   )

@@ -15,6 +15,7 @@ from . import plugin as plugin_mod
 from . import report as report_mod
 from . import score as score_mod
 from .codexenv import AuthBridge, CodexError, feature_names, find_codex, isolation_flags
+from . import runner as runner_mod
 from .runner import Options, Runner, estimate, plan
 
 EXIT_CONFIRM = 3
@@ -34,7 +35,7 @@ def find_bench(arg: str | None) -> Path:
 def find_run(bench_path: Path, ref: str) -> Path:
     runs = bench_path.parent / "runs"
     if ref == "latest":
-        dirs = sorted((d for d in runs.glob("*") if (d / "summary.json").exists()), key=lambda d: d.name)
+        dirs = sorted((d for d in runs.glob("*") if (d / "summary.json").exists() and not runner_mod.is_fix_check(d.name)), key=lambda d: d.name)
         if not dirs:
             raise FileNotFoundError(f"no finished runs in {runs}")
         return dirs[-1]

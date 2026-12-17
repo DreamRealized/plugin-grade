@@ -162,6 +162,8 @@ export type RunEntry = {
   tag: string
   areas: Area[]
   errors: number
+  /** a Quick fix's own check run, on the original or the fixed copy */
+  fix_check?: boolean
 }
 
 export type Report = { view: 'report'; run: string; summary: Summary; runs: RunEntry[]; advice: string | null; public?: PublicReport }
@@ -213,4 +215,55 @@ export type Trial = {
   commands?: { command: string; exit_code: number | null; output: string }[]
   seconds?: number
   tokens?: number
+}
+
+export type FixState = 'preparing' | 'fixing' | 'checking' | 'verifying' | 'ready' | 'no_change' | 'rejected' | 'error' | 'stopped' | 'applied' | 'discarded'
+export type FixPlan = {
+  started: boolean
+  fix_id?: string
+  area: GradeArea
+  mode: 'git' | 'copy'
+  branch: string | null
+  fixer_model: string
+  sessions: number
+  check_sessions: number
+  check_split: string
+  seen_questions: boolean
+  minutes: number
+}
+export type FixPr = {
+  can_open: boolean
+  why?: string
+  remote?: string
+  repo?: string | null
+  base?: string
+  branch?: string
+  gh?: boolean
+  pushed?: boolean
+  url?: string | null
+  compare_url?: string | null
+  gh_error?: string
+}
+export type FixStatus = {
+  id: string
+  area: GradeArea
+  state: FixState
+  error: string | null
+  mode: 'git' | 'copy'
+  branch: string | null
+  base: string | null
+  title: string
+  summary: string
+  changes: { file: string; why: string }[]
+  notes: string[]
+  peeked: boolean
+  check: { split?: string; rows?: CompareRow[]; before?: number; after?: number; fixed?: string[]; new?: string[]; before_run?: string; after_run?: string }
+  verdict: 'better' | 'same' | 'worse' | null
+  commit: string | null
+  diff: string
+  files: { file: string; added: number; removed: number }[]
+  pr: FixPr
+  log: string[]
+  cursor: number
+  progress: { done: number; total: number; run: string } | null
 }

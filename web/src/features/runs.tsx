@@ -66,6 +66,7 @@ export function Runs({ path, runs, loading }: { path: string; runs: RunEntry[] |
                     {r.run}
                   </button>
                   {r.stopped && <Badge variant="outline" className="ml-2">stopped</Badge>}
+                  {r.fix_check && <Badge variant="secondary" className="ml-2">Quick fix check: {/-fix-after-/.test(r.run) ? 'fixed copy' : 'original'}</Badge>}
                 </TableCell>
                 <TableCell className="text-xs">{r.areas.map((a) => AREA[a] ?? a).join(', ')}</TableCell>
                 <TableCell className="text-xs">{r.models.join(', ')}</TableCell>

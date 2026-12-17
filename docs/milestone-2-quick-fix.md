@@ -41,3 +41,25 @@ Sources: developers.openai.com/plugins/guides/optimize-metadata, /plugins/plugin
 - MCP: `start_fix`, `fix_status`, `stop_fix`, `list_fixes`, `open_pr`, `apply_fix`, `discard_fix`.
 - CLI: `pgrade fix <area> --yes`, `pgrade pr <id> --yes`, `pgrade apply <id> --yes`, `pgrade fixes`.
 - Skill: `grade-fix`.
+
+## Web
+
+- Each area row on the scan screen gets **Quick fix** when it scored under 95; **Fixing** / **Review fix** /
+  **PR opened** when a fix for that area exists. The sheet shows the plan (sessions, minutes, branch), live
+  steps and log, then the verdict, the before → after table with 95% intervals, the diff, and **Open pull
+  request** (a preview with repository, base, branch and title, then **Push and open**).
+- A fix's own check runs (`*-fix-before-*`, `*-fix-after-*`) are labelled in Runs and never count as the
+  plugin's latest scan.
+
+## Usage events
+
+- `POST /api/events` on the hosted site, also from the local page (CORS for 127.0.0.1 / localhost).
+- Props are numbers, booleans or short words; anything else is dropped. `*_error` events may carry a
+  message with paths, emails and tokens replaced.
+- Stored: only daily counters, `events/daily/<day>.json` (counts, per-label counts, sums, keyed hashes of
+  anonymous ids for daily people). No raw events.
+- Saved scans also update `leaderboard/plugins.json`, per plugin and per saver (keyed hash), recomputed on
+  save and delete.
+- `/admin` shows daily people, the funnel (page view → scan → save → share → fix → PR), top errors and the
+  plugin ranking, for the GitHub ids in `ADMIN_GITHUB_IDS`.
+- Opt-out: Settings → Usage data, the first-run notice, Do Not Track / Global Privacy Control.

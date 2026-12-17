@@ -98,7 +98,7 @@ describe('sign-in', () => {
 
     const me = await handle(req('GET', 'me', { cookie: session.split(';')[0] }), d)
     assert.equal(me.status, 200)
-    assert.deepEqual(await me.json(), { uid: 'gh_42', login: 'octo', name: 'Octo Cat', avatar: 'https://avatars.githubusercontent.com/u/42' })
+    assert.deepEqual(await me.json(), { uid: 'gh_42', login: 'octo', name: 'Octo Cat', avatar: 'https://avatars.githubusercontent.com/u/42', admin: false })
   })
 
   it('me is 401 without a valid session; a forged or expired cookie does not count', async () => {
@@ -314,7 +314,7 @@ describe('review fixes', () => {
     assert.equal((await handle(req('DELETE', `runs/${id}`, { cookie }), d)).status, 204)
     assert.equal((await handle(req('GET', 'runs', { cookie }), d)).status, 200)
     assert.equal(((await (await handle(req('GET', 'runs', { cookie }), d)).json()) as { runs: unknown[] }).runs.length, 0)
-    assert.deepEqual(store.paths().filter((p) => p !== 'users/gh_42/index.json' && !p.startsWith('users/gh_42/rate')), [])
+    assert.deepEqual(store.paths().filter((p) => p !== 'users/gh_42/index.json' && !p.startsWith('users/gh_42/rate') && p !== 'leaderboard/plugins.json'), [])
   })
 
   it('a listed run whose document is gone can still be deleted', async () => {
@@ -382,5 +382,63 @@ describe('review fixes', () => {
     const r = await handle(req('GET', 'auth/callback?error=access_denied&state=x'), deps())
     assert.equal(r.status, 302)
     assert.equal(r.headers.get('location'), `${SITE}/history?signin=cancelled`)
+  })
+})
+
+describe('usage events', () => {
+  const batch = { v: '0.3.0', surface: 'local', events: [{ name: 'scan_started', ts: 1, aid: 'a'.repeat(22), sid: 'b'.repeat(22), props: { areas: 'geo', path: '/Users/x' } }] }
+  const post = (origin: string | null, body: unknown = batch) => {
+    const headers = new Headers({ 'content-type': 'text/plain' })
+    if (origin) headers.set('origin', origin)
+    return new Request(`${SITE}/api/events`, { method: 'POST', headers, body: JSON.stringify(body) })
+  }
+
+  it('accepts events from the site and from the local app, with CORS for the local app', async () => {
+    const d = deps()
+    const r = await handle(post('http://127.0.0.1:8765'), d)
+    assert.equal(r.status, 204)
+    assert.equal(r.headers.get('access-control-allow-origin'), 'http://127.0.0.1:8765')
+    assert.equal((await handle(post(SITE), d)).status, 204)
+    const day = (d.store as MemoryStore).paths().find((p) => p.startsWith('events/daily/'))!
+    const doc = (await d.store.getJSON<{ counts: Record<string, number>; users: string[]; dims: Record<string, Record<string, number>> }>(day))!.value
+    assert.equal(doc.counts.scan_started, 2)
+    assert.equal(doc.users.length, 1)
+    assert.ok(!doc.users[0].includes('aaaa'), 'anonymous ids are stored as keyed hashes')
+    assert.equal(doc.dims.scan_started['surface=local'], 2)
+    // regression: a prop carrying a path must not be stored; only daily counters are kept, no raw events
+    assert.deepEqual((d.store as MemoryStore).paths().filter((p) => p.startsWith('events/')), [day])
+    assert.doesNotMatch(JSON.stringify(doc), /Users/)
+  })
+
+  it('refuses other origins and answers the preflight', async () => {
+    const d = deps()
+    assert.equal((await handle(post('https://evil.example'), d)).status, 403)
+    assert.equal((await handle(post(null), d)).status, 403)
+    const pre = await handle(new Request(`${SITE}/api/events`, { method: 'OPTIONS', headers: { origin: 'http://localhost:5173' } }), d)
+    assert.equal(pre.status, 204)
+    assert.equal(pre.headers.get('access-control-allow-origin'), 'http://localhost:5173')
+  })
+
+  it('stats are for admins only and rank saved plugins without naming who saved them', async () => {
+    const d = deps({ admins: ['gh_42'] })
+    await handle(post(SITE), d)
+    const save = await handle(req('POST', 'runs', { body: report(), cookie: cookieFor('gh_42', d) }), d)
+    assert.equal(save.status, 201)
+    assert.equal((await handle(req('GET', 'admin/stats', { cookie: cookieFor('gh_7', d) }), d)).status, 403)
+    assert.equal((await handle(req('GET', 'admin/stats'), d)).status, 401)
+    const r = await handle(req('GET', 'admin/stats?days=3', { cookie: cookieFor('gh_42', d) }), d)
+    assert.equal(r.status, 200)
+    const body = (await r.json()) as { days: { counts: Record<string, number>; users: number }[]; plugins: { target: string; best: number; savers: number; scans: number }[] }
+    assert.equal(body.days.length, 3)
+    assert.equal(body.days.at(-1)!.counts.scan_started, 1)
+    assert.equal(body.days.at(-1)!.users, 1)
+    assert.deepEqual(body.plugins.map((p) => [p.target, p.best, p.savers, p.scans]), [['widgets', 78, 1, 1]])
+    const me = (await (await handle(req('GET', 'me', { cookie: cookieFor('gh_42', d) }), d)).json()) as { admin: boolean }
+    assert.equal(me.admin, true)
+    // Deleting the saved scan takes it out of the ranking.
+    const id = ((await save.json()) as { id: string }).id
+    assert.equal((await handle(req('DELETE', `runs/${id}`, { cookie: cookieFor('gh_42', d) }), d)).status, 204)
+    const after = (await (await handle(req('GET', 'admin/stats', { cookie: cookieFor('gh_42', d) }), d)).json()) as { plugins: unknown[] }
+    assert.deepEqual(after.plugins, [])
   })
 })

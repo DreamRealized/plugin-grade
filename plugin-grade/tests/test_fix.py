@@ -117,6 +117,20 @@ class FixBase(unittest.TestCase):
 
 
 class DiscoveryFix(FixBase):
+    # regression: the fix's own check runs (on the fixed copy) became the plugin's "latest scan", so the overview
+    # showed the fixed copy's score although the user's plugin had not changed
+    def test_check_runs_are_not_the_latest_scan(self):
+        scan = self.scan()
+        s = self.fix("discovery")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.assertEqual(self.call("show_report", path=str(self.plugin))["run"], scan)
+        runs = self.call("list_runs", path=str(self.plugin))["runs"]
+        checks = [r for r in runs if r["fix_check"]]
+        self.assertEqual(len(checks), 2)
+        self.assertEqual([r["run"] for r in runs if not r["fix_check"]], [scan])
+        # a second fix still starts from the real scan
+        self.assertEqual(self.call("start_fix", path=str(self.plugin), area="discovery")["started"], False)
+
     def test_fix_lands_on_a_branch_and_is_checked_on_unseen_questions(self):
         self.scan()
         s = self.fix("discovery")

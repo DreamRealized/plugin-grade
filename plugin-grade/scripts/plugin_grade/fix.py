@@ -229,6 +229,8 @@ class FixJob:
         self.log_base = 0
         self.lock = threading.Lock()
         self.runner: Runner | None = None
+        self.verify_total = 0
+        self.verify_offset = 0
         self.stopping = threading.Event()
         self.created = datetime.now().astimezone().isoformat(timespec="seconds")
         self.thread = threading.Thread(target=self._main, name=f"pgrade-fix-{self.id}", daemon=True)
@@ -414,6 +416,8 @@ class FixJob:
             return
         opts = self.check_options()
         sums = {}
+        self.verify_total = 2 * len(plan(self.bench, opts))
+        self.verify_offset = 0
         for arm, plugin in (("before", None), ("after", self.plugin_tree)):
             if self.stopping.is_set():
                 raise FixError("stopped")
@@ -427,6 +431,7 @@ class FixJob:
             except Exception as e:
                 self.add_log(f"note: report not written: {e!r}")
             self.check[f"{arm}_run"] = self.runner.run_id
+            self.verify_offset += len(self.runner.rows)
             if sums[arm]["meta"].get("stopped"):
                 raise FixError("stopped")
         rows = [r for r in score_mod.compare(sums["before"], sums["after"]) if r["metric"] in METRICS[self.area]]
@@ -590,7 +595,8 @@ class FixJob:
         progress = None
         if self.runner and state == "verifying":
             with self.runner.lock:
-                progress = {"done": len(self.runner.rows), "run": self.runner.run_id}
+                progress = {"done": min(self.verify_total, self.verify_offset + len(self.runner.rows)),
+                            "total": self.verify_total, "run": self.runner.run_id}
         return {"id": self.id, "fix_id": self.id, "area": self.area, "state": state, "error": self.error,
                 "mode": self.mode, "branch": self.branch, "base": self.base_branch, "dir": str(self.dir),
                 "title": self.result.get("title", ""), "summary": self.result.get("summary") or self.result.get("no_change_reason") or "",

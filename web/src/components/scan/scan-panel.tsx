@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangleIcon, CheckIcon, CompassIcon, FileTextIcon, GavelIcon, Loader2Icon, MegaphoneIcon, RadarIcon, SquareIcon, TrophyIcon } from 'lucide-react'
+import { AlertTriangleIcon, CheckIcon, CompassIcon, FileTextIcon, GavelIcon, Loader2Icon, MegaphoneIcon, RadarIcon, SquareIcon, TrophyIcon, WandSparklesIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { AREA_LABEL, BAND, METRIC_LABEL, bandOf } from '@/lib/grade'
 import { useGrade } from '@/lib/grade-context'
@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils'
 import type { Grade, GradeArea, PluginInfo, Report, RunStatus } from '@/lib/types'
 import { Gauge } from './gauge'
 import { HudFrame, ScanLog, Telemetry, type HudState } from './hud'
+import { track } from '@/lib/track'
+import { FixSheet, type FixTarget } from '@/components/fix/fix-sheet'
 
 type RowId = GradeArea | 'judge'
 export type RowDef = { id: RowId; label: string; what: string; kinds: string[]; icon: ReactNode }
@@ -45,6 +47,9 @@ function rowState(row: RowDef, run: RunStatus | null, scanning: boolean, grade: 
 }
 
 /** The health-check screen: one button scans every area, live progress per area, then one score out of 100. */
+const FIXABLE = new Set<string>(['listing', 'discovery', 'recommend', 'benchmark'])
+const FIX_BELOW = 95
+
 export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
   path: string
   info: PluginInfo | null
@@ -53,8 +58,20 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
   onScan: () => void
   actions?: ReactNode
 }) {
-  const { run, stopRun } = useGrade()
+  const { run, stopRun, client } = useGrade()
   const [stopping, setStopping] = useState(false)
+  const [fixTarget, setFixTarget] = useState<FixTarget | null>(null)
+  const [fixes, setFixes] = useState<FixListItem[]>([])
+  const [fixesTick, setFixesTick] = useState(0)
+  useEffect(() => {
+    let alive = true
+    client.call<{ fixes: FixListItem[] }>('list_fixes', { path })
+      .then((r) => alive && setFixes(r.fixes))
+      .catch((e: unknown) => console.error('list_fixes failed', e)) // the rows just show Quick fix
+    return () => {
+      alive = false
+    }
+  }, [client, path, fixesTick, report?.run])
   const mine = run && run.path === path ? run : null
   const scanning = mine?.state === 'running'
   useEffect(() => {
@@ -105,7 +122,10 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
                 {stopping ? 'Stopping…' : 'Stop scan'}
               </Button>
             ) : (
-              <Button size="lg" className="bg-[#ff4a1c] px-8 text-white shadow-[0_0_24px_rgba(255,74,28,0.45)] hover:bg-[#ff6a40]" disabled={!canScan || !!(run && run.state === 'running')} onClick={onScan}>
+              <Button size="lg" className="bg-[#ff4a1c] px-8 text-white shadow-[0_0_24px_rgba(255,74,28,0.45)] hover:bg-[#ff6a40]" disabled={!canScan || !!(run && run.state === 'running')} onClick={() => {
+                track(grade ? 'scan_again_clicked' : 'scan_now_clicked')
+                onScan()
+              }}>
                 <RadarIcon /> {grade ? 'Scan again' : 'Scan now'}
               </Button>
             )}
@@ -120,7 +140,11 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
           {mine && <Telemetry run={mine} doneAll={doneAll} totalAll={totalAll} />}
           <ul className="space-y-2">
             {rows.map(({ def, st }, i) => (
-              <AreaRow key={def.id} def={def} st={st} grade={grade} index={i} />
+              <AreaRow key={def.id} def={def} st={st} grade={grade} index={i}
+                fix={scanning || !grade ? undefined : rowFix(def.id, st, fixes, (t) => {
+                  track('fix_clicked', { area: t.area, resume: !!t.fixId, score: st.score ?? undefined })
+                  setFixTarget(t)
+                })} />
             ))}
           </ul>
           {scanning && mine && <ScanLog run={mine} />}
@@ -128,6 +152,10 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
           {!scanning && <Issues issues={issues} />}
         </div>
       </div>
+      <FixSheet path={path} target={fixTarget} onClose={() => {
+        setFixTarget(null)
+        setFixesTick((n) => n + 1)
+      }} onFinished={() => setFixesTick((n) => n + 1)} />
       <div className="sr-only" aria-live="polite">
         {scanning ? `Scanning ${Math.floor(percent)} percent` : mode === 'done' && overall != null ? `Scan finished. Score ${overall}` : ''}
       </div>
@@ -135,7 +163,9 @@ export function ScanPanel({ path, info, report, canScan, onScan, actions }: {
   )
 }
 
-export function AreaRow({ def, st, grade, index = 0 }: { def: RowDef; st: RowState; grade: Grade | undefined; index?: number }) {
+export type RowFix = { label: string; running: boolean; onClick: () => void }
+
+export function AreaRow({ def, st, grade, index = 0, fix }: { def: RowDef; st: RowState; grade: Grade | undefined; index?: number; fix?: RowFix }) {
   const pct = st.total ? (100 * st.done) / st.total : st.status === 'done' ? 100 : 0
   const b = bandOf(st.score)
   const lift = def.id === 'benchmark' ? grade?.areas.benchmark?.lift : undefined
@@ -173,6 +203,14 @@ export function AreaRow({ def, st, grade, index = 0 }: { def: RowDef; st: RowSta
           </span>
         )}
         <span className="shrink-0"><RowStatus st={st} band={b} /></span>
+        {fix && (
+          <button type="button" onClick={fix.onClick} aria-label={`${fix.label}: ${def.label}`}
+            className={cn('pg-fixbtn inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 font-mono text-[11px] tracking-wide uppercase ring-1 transition-colors focus-visible:outline-2 focus-visible:outline-orange-300',
+              fix.running ? 'bg-orange-500/15 text-orange-200 ring-orange-400/40' : 'bg-white/5 text-white/80 ring-white/15 hover:bg-orange-500/15 hover:text-orange-100 hover:ring-orange-400/50')}>
+            {fix.running ? <Loader2Icon className="size-3.5 animate-spin" /> : <WandSparklesIcon className="size-3.5" />}
+            <span className="hidden sm:inline">{fix.label}</span>
+          </button>
+        )}
       </div>
       {(st.status === 'active' || st.status === 'queued') && (
         <div className="relative mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
@@ -183,6 +221,19 @@ export function AreaRow({ def, st, grade, index = 0 }: { def: RowDef; st: RowSta
       )}
     </li>
   )
+}
+
+type FixListItem = { id: string; area: GradeArea; state: string; verdict: string | null; pr: string | null }
+
+/** The row's fix button: resume a fix in flight or waiting for review, else offer one when the score has room. */
+function rowFix(id: string, st: RowState, fixes: FixListItem[], open: (t: FixTarget) => void): RowFix | undefined {
+  if (!FIXABLE.has(id)) return undefined
+  const area = id as GradeArea
+  const last = fixes.find((f) => f.area === area)
+  if (last && ['preparing', 'fixing', 'checking', 'verifying'].includes(last.state)) return { label: 'Fixing', running: true, onClick: () => open({ area, fixId: last.id }) }
+  if (last && last.state === 'ready') return { label: last.pr ? 'PR opened' : 'Review fix', running: false, onClick: () => open({ area, fixId: last.id }) }
+  if (st.status !== 'done' || st.score == null || st.score >= FIX_BELOW) return undefined
+  return { label: 'Quick fix', running: false, onClick: () => open({ area }) }
 }
 
 function RowStatus({ st, band }: { st: RowState; band: ReturnType<typeof bandOf> }) {
@@ -290,7 +341,7 @@ export function Issues({ issues }: { issues: { text: string; detail: string }[] 
       <ul className="space-y-2">
         {issues.slice(0, 5).map((i, n) => (
           <li key={n} className="pg-in flex gap-2 text-sm" style={{ animationDelay: `${300 + n * 110}ms` }}>
-            <span className="mt-0.5 shrink-0 rounded bg-amber-400/15 px-1.5 font-mono text-[10px] leading-4 tracking-wider text-amber-300 ring-1 ring-amber-300/30">WARN</span>
+            <span className="mt-0.5 shrink-0 self-start rounded bg-amber-400/15 px-1.5 font-mono text-[10px] leading-4 tracking-wider text-amber-300 ring-1 ring-amber-300/30">WARN</span>
             <span>
               {i.text} <span className="text-white/50">· {i.detail}</span>
             </span>

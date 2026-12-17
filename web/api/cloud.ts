@@ -21,6 +21,7 @@ function getDeps(): Deps {
       github: { clientId, clientSecret },
       fetchGitHubUser: gitHubUserFetcher(clientId, clientSecret),
       now: () => Date.now(),
+      admins: cleanSetting(process.env.ADMIN_GITHUB_IDS).split(',').map((x) => x.trim()).filter(Boolean).map((x) => `gh_${x}`),
     }
   }
   return deps
@@ -41,3 +42,4 @@ export const GET = serve
 export const POST = serve
 export const DELETE = serve
 export const PUT = serve
+export const OPTIONS = serve

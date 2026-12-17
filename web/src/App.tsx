@@ -4,6 +4,7 @@ import { MenuIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Toaster } from '@/components/ui/sonner'
+import { UsageNotice } from '@/components/usage/usage-data'
 import { ConnectScreen } from '@/components/connect-screen'
 import { RunDialog } from '@/components/run-dialog'
 import { RunDock } from '@/components/run-dock'
@@ -13,6 +14,8 @@ import { GradeProvider } from '@/lib/grade-context'
 import { GradeClient, Redirecting, forgetConnection, initialConnection, mayAutoConnect, saveConnection, type Connection } from '@/lib/mcp'
 import { clearPendingSignIn, pendingSignIn } from '@/lib/oauth'
 import { HistoryPage, SharedPage } from '@/features/cloud-pages'
+import { AdminPage } from '@/features/admin-page'
+import { flush, track } from '@/lib/track'
 
 const LAST = 'plugin-grade.last-plugin'
 
@@ -20,12 +23,13 @@ const LAST = 'plugin-grade.last-plugin'
 export default function App() {
   const path = window.location.pathname.replace(/\/+$/, '')
   const shared = /^\/s\/([A-Za-z0-9_-]{24})$/.exec(path)
-  const page = shared ? <SharedPage token={shared[1]} /> : path === '/history' ? <HistoryPage /> : null
+  const page = shared ? <SharedPage token={shared[1]} /> : path === '/history' ? <HistoryPage /> : path === '/admin' ? <AdminPage /> : null
   if (!page) return <GraderApp />
   return (
     <TooltipProvider delayDuration={200}>
       {page}
       <Toaster position="top-center" />
+      <UsageNotice />
     </TooltipProvider>
   )
 }
@@ -48,9 +52,15 @@ function GraderApp() {
       setConn(c)
       setClient(gc)
       setBusy(false)
+      track('grader_connected', { returning: !!start })
     } catch (e) {
-      if (e instanceof Redirecting) return // leaving for the consent page; keep the spinner
+      if (e instanceof Redirecting) {
+        track('grader_sign_in_started')
+        flush()
+        return // leaving for the consent page; keep the spinner
+      }
       setError(e instanceof Error ? e.message : String(e))
+      track('grader_connect_error', {}, e)
       setBusy(false)
     }
   }, [])
@@ -103,6 +113,7 @@ function GraderApp() {
         <ConnectScreen initial={conn} error={error} busy={busy} onConnect={(c) => void connect(c)} />
       )}
       <Toaster position="top-center" />
+      <UsageNotice />
     </TooltipProvider>
   )
 }
