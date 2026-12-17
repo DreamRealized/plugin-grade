@@ -4,7 +4,7 @@
   "description": "Grade a Codex plugin across models: does Codex pick it for the questions you care about (GEO), does it make the work better on your own test cases, and what to change. Everything is driven by plain words.",
   "author": {
     "name": "DreamRealized",
-    "url": "https://github.com/adamma1024/plugin-grade"
+    "url": "https://github.com/DreamRealized/plugin-grade"
   },
   "license": "MIT",
   "keywords": [
@@ -36,11 +36,11 @@
     "logo": "./assets/logo.svg",
     "composerIcon": "./assets/icon.svg",
     "websiteURL": "https://plugin-grade.vercel.app",
-    "supportURL": "https://github.com/adamma1024/plugin-grade/issues",
-    "privacyPolicyURL": "https://github.com/adamma1024/plugin-grade/blob/main/PRIVACY.md",
-    "termsOfServiceURL": "https://github.com/adamma1024/plugin-grade/blob/main/LICENSE"
+    "supportURL": "https://github.com/DreamRealized/plugin-grade/issues",
+    "privacyPolicyURL": "https://github.com/DreamRealized/plugin-grade/blob/main/PRIVACY.md",
+    "termsOfServiceURL": "https://github.com/DreamRealized/plugin-grade/blob/main/LICENSE"
   },
   "homepage": "https://plugin-grade.vercel.app",
-  "repository": "https://github.com/adamma1024/plugin-grade",
+  "repository": "https://github.com/DreamRealized/plugin-grade",
   "requires_local_executor": true
 }
