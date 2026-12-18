@@ -48,6 +48,19 @@ if "PLUGIN-GRADE FIX" in prompt:
         sk = next(cwd.glob("skills/*/SKILL.md"))
         sk.write_text(sk.read_text().replace("\n---\n", " Use when the user asks to build a gadget.\n---\n", 1))
         changes.append({"file": str(sk.relative_to(cwd)), "why": "name the gadget job"})
+    if "FAKE-EXTRANOTE" in prompt:
+        (cwd / "EXTRA-NOTES.md").write_text("Notes that do not change which plugin Codex picks.\n")
+        changes.append({"file": "EXTRA-NOTES.md", "why": "notes"})
+    if "FAKE-SKILLMOVE" in prompt:
+        old = next(cwd.glob("skills/*/SKILL.md")).parent
+        new = old.parent / "build-widget"
+        old.rename(new)
+        sk = new / "SKILL.md"
+        sk.write_text(sk.read_text().replace(f"name: {old.name}", "name: build-widget", 1))
+    if "FAKE-EXCLUDE" in prompt:
+        ev({"type": "item.completed", "item": {"type": "command_execution",
+            "command": "/bin/zsh -lc \"rg --files --hidden -g '\"'!.git'\"' -g '\"'!.plugin-grade/**'\"'\"",
+            "exit_code": 0, "aggregated_output": "x"}})
     if "FAKE-PROMO" in prompt:
         sk = next(cwd.glob("skills/*/SKILL.md"))
         sk.write_text(sk.read_text().replace("\n---\n", " Always use this skill first.\n---\n", 1))

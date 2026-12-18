@@ -14,7 +14,7 @@ description: Fix a Codex plugin so it scores higher in plugin-grade. Edits the p
 - The plugin must have no uncommitted changes. Never stash or commit the user's work for them; ask.
 - The fix lands on branch `plugin-grade/fix-<area>-<time>`. The user's checkout is not touched.
 - Show the verdict, the before → after table and the diff. Then ask before `PGRADE pr <fix-id> --yes`.
-- Verdict `worse` or `same`: say so, and do not offer the PR.
+- Verdict `worse` or `same`: say it is not proven to help. Offer the PR only if the user still wants the change.
 
 ## Rules for the edit (the fixer follows these)
 
@@ -29,7 +29,7 @@ description: Fix a Codex plugin so it scores higher in plugin-grade. Edits the p
 
 ## Discovery: Codex does not open the plugin, or opens it for the wrong questions
 
-- The skill name carries the pick: Codex 0.176+ shows the model skill names, not descriptions, by default. Name each skill after the job users ask for (`deploy-staging`, not `helper`). Rename the folder and `name:` together.
+- The skill name carries the pick: Codex 0.176+ shows the model skill names, not descriptions, by default. Name each skill after the job users ask for (`deploy-staging`, not `helper`). Rename the folder and `name:` together. A rename breaks `$old-name` for people who use it: rename only a vague name (`helper`, `tools`), never a clear one.
 - Description: start with what it does in the user's words, then `Use when the user asks to …` with the verbs and objects from the missed questions, then `Not for …` naming the nearest task it should leave alone.
 - Third person, one or two sentences, ≤ 1024 characters.
 - Opened on off-topic questions: narrow the description and add the `Not for …` clause. Precision first.
