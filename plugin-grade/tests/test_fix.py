@@ -17,6 +17,7 @@ from plugin_grade import fix as fix_mod  # noqa: E402
 from plugin_grade import mcp_server  # noqa: E402
 
 FAKE = str(HERE / "fake_codex.py")
+PGRADE = HERE.parent / "scripts" / "pgrade"
 
 
 def git(cwd, *args):
@@ -282,6 +283,30 @@ class DiscoveryFix(FixBase):
         self.assertEqual(s["state"], "rejected", s.get("error"))
         self.assertNotIn("AKIA", s["error"])
         self.assertEqual(git(self.repo, "branch", "--list", "plugin-grade/*"), "")
+
+    # regression (real run): `rg -g '!.plugin-grade/**'` keeps out of the scan files, yet counted as peeking at them
+    def test_excluding_the_scan_files_is_not_peeking(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-EXCLUDE")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        self.assertFalse(s["peeked"])
+
+    # regression (real run): a fix renamed skill `deploy`; people who call `$deploy` would break, and the PR said nothing
+    def test_a_renamed_skill_is_called_out(self):
+        self.scan()
+        s = self.fix("discovery", note="FAKE-SKILLMOVE")
+        self.assertEqual(s["state"], "ready", s.get("error"))
+        msg = git(self.repo, "log", "-1", "--format=%B", s["branch"])
+        self.assertIn("Renames skill `make-widget` to `build-widget`", msg)
+        self.assertIn("Renames skill `make-widget` to `build-widget`", fix_mod.restore(bench_mod.load(self.plugin / ".plugin-grade" / "bench.toml"), s["id"]).pr_body())
+
+    # regression (real run): the CLI offered the pull request for a fix that did not measurably help
+    def test_the_cli_warns_when_a_fix_is_not_proven(self):
+        self.scan()
+        r = subprocess.run([sys.executable, str(PGRADE), "--bench", str(self.plugin / ".plugin-grade" / "bench.toml"), "fix", "discovery", "--yes",
+                            "--note", "FAKE-NO-CHANGE FAKE-EXTRANOTE"], capture_output=True, text=True, timeout=300)
+        self.assertIn("ready: same", r.stdout, r.stderr[-500:])
+        self.assertIn("Not proven to help", r.stdout)
 
     # regression (review 4): JSON escaping hid quoted secrets in the fixer's report from the check
     def test_a_quoted_secret_in_the_fixers_report_is_refused(self):

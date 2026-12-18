@@ -202,6 +202,9 @@ def cmd_fix(a) -> int:
         print(job.check_text())
         for f in st["files"]:
             print(f"  {f['file']} +{f['added']} -{f['removed']}")
+        # regression (real run): the CLI offered a pull request for a fix that did not measurably help
+        if st.get("verdict") != "better":
+            print(f"Not proven to help (verdict: {st.get('verdict') or 'none'}). Use it only if you still want the change.")
         print(f"fix id {job.id}" + (f"; branch {job.branch}. Open a pull request: pgrade pr {job.id} --yes" if job.branch else
                                      f"; apply it: pgrade apply {job.id} --yes"))
     return 0 if st["state"] in ("ready", "no_change") else 1

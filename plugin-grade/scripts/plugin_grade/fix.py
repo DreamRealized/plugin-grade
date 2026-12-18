@@ -59,6 +59,8 @@ SCHEMA = {
     },
 }
 PEEK = re.compile(r"\.plugin-grade|bench\.toml|results\.jsonl|summary\.json")
+# arguments that keep a search out of a path (rg -g '!x', grep --exclude-dir=x): naming a path there is not reading it
+EXCLUDED = re.compile(r"""!['"]*[^\s'"]+|--(?:exclude|exclude-dir|ignore|ignore-dir)[= ]['"]?[^\s'"]+""")
 TEXT = {".md", ".markdown", ".txt"}
 NEVER = {".git", ".plugin-grade", "node_modules"}
 RUNS_CODE = ("mcpServers", "apps", "hooks")  # manifest fields that start or point at code
@@ -224,6 +226,26 @@ def _lines(p: Path) -> list[str]:
 def _public(note: str) -> str:
     """A note fit for a public pull request: no local paths."""
     return re.sub(r"(?:~|/(?:Users|home|private|tmp|var)/)[^\s)'\"]*", "<local path>", note)
+
+
+def _skill_names(root: Path) -> set[str]:
+    """Skill names (the `name:` in each SKILL.md, else its folder) in a copy of the plugin."""
+    names = set()
+    for sk in root.rglob("SKILL.md"):
+        if sk.is_symlink() or not sk.is_file() or NEVER & set(sk.relative_to(root).parts):
+            continue
+        m = re.search(r"^name:\s*['\"]?([^'\"\n]+?)['\"]?\s*$", sk.read_text(errors="replace")[:2000], re.M)
+        names.add(m.group(1).strip() if m else sk.parent.name)
+    return names
+
+
+def _skill_changes(before: set[str], after: set[str]) -> list[str]:
+    """Skill names a fix removed or renamed: people who call them by name must change what they type."""
+    gone, new = sorted(before - after), sorted(after - before)
+    if len(gone) == 1 and len(new) == 1:
+        return [f"Renames skill `{gone[0]}` to `{new[0]}`: anyone who calls `${gone[0]}` must use the new name."]
+    return ([f"Removes skill `{n}`: anyone who calls `${n}` loses it." for n in gone]
+            + [f"Adds skill `{n}`." for n in new])
 
 
 def uncommitted(top: Path, rel: Path) -> list[str]:
@@ -621,7 +643,9 @@ class FixJob:
             except ValueError:
                 continue
             cmd = item.get("command", "") if item.get("type") == "command_execution" else ""
-            if cmd and (PEEK.search(cmd) or str(self.plugin_root) in cmd or str(self.bench.root) in cmd):
+            # regression (real run): `rg -g '!.plugin-grade/**'` stays out of the scan files but was counted as peeking
+            reads = EXCLUDED.sub(" ", cmd)
+            if cmd and (PEEK.search(reads) or str(self.plugin_root) in reads or str(self.bench.root) in reads):
                 self.peeked = True
                 self.notes.append("the fixer looked at the plugin's scan files or its original folder; the check may be optimistic")
                 self.add_log(f"note: fixer command: {_snip(cmd, 160)}")
@@ -674,6 +698,9 @@ class FixJob:
                     dst.unlink()  # a regular file in base (links are never kept): replaced, not written through
                 _write_new(self.plugin_tree, c["path"], self.kept[c["path"]])
         shutil.rmtree(self.edit_tree, ignore_errors=True)
+        # regression (real run): a fix renamed skill `deploy`; anyone calling `$deploy` breaks, so the PR must say so
+        self.breaking = _skill_changes(_skill_names(self.base_tree), _skill_names(self.plugin_tree))
+        self.notes += self.breaking
         for line in self.notes:
             self.add_log("note: " + line)
         self.changes = keep
@@ -821,7 +848,9 @@ class FixJob:
             self.add_log("ready to apply to your plugin (it is not in git)")
             return
         title = (self.result.get("title") or f"improve {self.area}").strip()[:70]
-        msg = f"fix({self.plugin_name}): {title}\n\n{self.result.get('summary', '').strip()}\n\n{self.check_text()}\n"
+        breaking = "".join(f"{b}\n" for b in getattr(self, "breaking", []))
+        msg = (f"fix({self.plugin_name}): {title}\n\n{self.result.get('summary', '').strip()}\n\n"
+               + (f"{breaking}\n" if breaking else "") + f"{self.check_text()}\n")
         # Written with plumbing into a private index: no checkout, no hooks, the user's index and files untouched.
         env = {"GIT_INDEX_FILE": str(self.work / "index")}
         git(self.top, "read-tree", self.base_commit, env=env)
